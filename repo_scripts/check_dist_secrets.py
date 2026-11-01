@@ -27,10 +27,12 @@ Five checks per artifact:
   3. Allowlist check: every member must sit under a known-good top-level entry.
      This is the check that holds the line, since it also catches secret-bearing
      files that were never git-crypt protected in the first place.
-  4. Tracked check: every member that is not build-backend metadata must be a
-     file `git ls-files` knows. The allowlist only looks at the top-level entry,
-     so an untracked credentials file dropped into the package directory would
-     pass checks 1-3; this one stops it.
+  4. HEAD check: every member that is not build-backend metadata must be
+     byte-identical to its blob in the HEAD commit. Checks 1-3 only look at
+     paths, so an untracked credentials file in the package directory or a
+     secret pasted into a tracked file without committing would pass them.
+     Only committed content, which went through the gitleaks pre-commit hook,
+     can be published.
   5. File-type check: members inside an allowlisted package directory must end
      in one of PACKAGE_SUFFIXES. Extend it when the package grows data files.
 
@@ -42,6 +44,7 @@ the artifacts are clean, 1 means at least one offending member was found.
 """
 
 import fnmatch
+import hashlib
 import re
 import subprocess
 import sys
@@ -149,14 +152,25 @@ def gitcrypt_patterns() -> list[str]:
     return patterns
 
 
-def tracked_files() -> set[str]:
+def head_blobs() -> dict[str, str]:
+    """Return {path: blob sha} for every file in the HEAD commit."""
     try:
         out = subprocess.run(
-            ["git", "-C", str(REPO_ROOT), "ls-files", "-z"], check=True, capture_output=True, text=True
+            ["git", "-C", str(REPO_ROOT), "ls-tree", "-r", "-z", "HEAD"], check=True, capture_output=True, text=True
         ).stdout
     except (OSError, subprocess.CalledProcessError) as exc:
-        raise ConfigError(f"cannot list git-tracked files: {exc}") from exc
-    return {f for f in out.split("\0") if f}
+        raise ConfigError(f"cannot list files of HEAD: {exc}") from exc
+    blobs: dict[str, str] = {}
+    for entry in filter(None, out.split("\0")):
+        meta, path = entry.split("\t", 1)
+        mode, kind, sha = meta.split()
+        if kind == "blob":
+            blobs[path] = sha
+    return blobs
+
+
+def blob_sha(data: bytes) -> str:
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
 def is_generated(member: str, *, is_wheel: bool) -> bool:
@@ -210,30 +224,37 @@ def is_allowed(member: str, allowed: list[str], *, is_wheel: bool) -> bool:
     return any(fnmatch.fnmatchcase(member, g) for g in SDIST_METADATA_GLOBS)
 
 
-def artifact_members(path: Path) -> list[str]:
+def artifact_members(path: Path) -> dict[str, bytes]:
     if path.name.endswith(".whl"):
         with zipfile.ZipFile(path) as zf:
-            return [n for n in zf.namelist() if not n.endswith("/")]
+            return {n: zf.read(n) for n in zf.namelist() if not n.endswith("/")}
 
+    members: dict[str, bytes] = {}
     with tarfile.open(path, "r:*") as tf:
-        return [SDIST_PREFIX_RE.sub("", m.name) for m in tf.getmembers() if m.isfile()]
+        for m in tf.getmembers():
+            fh = tf.extractfile(m) if m.isfile() else None
+            if fh is not None:
+                members[SDIST_PREFIX_RE.sub("", m.name)] = fh.read()
+    return members
 
 
-def check(path: Path, allowed: list[str], protected: list[re.Pattern[str]], tracked: set[str]) -> list[str]:
+def check(path: Path, allowed: list[str], protected: list[re.Pattern[str]], head: dict[str, str]) -> list[str]:
     """Return the offending members of one artifact (empty list means clean)."""
     is_wheel = path.name.endswith(".whl")
 
     secrets: list[str] = []
     strays: list[str] = []
-    for member in artifact_members(path):
+    for member, data in artifact_members(path).items():
         if any(rx.match(member) for rx in protected):
             secrets.append(f"{member}  [git-crypt protected]")
         elif not is_allowed(member, allowed, is_wheel=is_wheel):
             strays.append(f"{member}  [outside allowlist]")
         elif is_generated(member, is_wheel=is_wheel):
             continue
-        elif member not in tracked:
-            secrets.append(f"{member}  [not tracked by git]")
+        elif member not in head:
+            secrets.append(f"{member}  [not in HEAD commit]")
+        elif blob_sha(data) != head[member]:
+            secrets.append(f"{member}  [differs from HEAD commit]")
         elif member.split("/", 1)[0] in allowed and not member.endswith(PACKAGE_SUFFIXES):
             strays.append(f"{member}  [unexpected file type]")
 
@@ -255,7 +276,7 @@ def main(argv: list[str]) -> int:
 
     try:
         sdist_sel, wheel_sel = selection(load_pyproject())
-        tracked = tracked_files()
+        head = head_blobs()
     except ConfigError as exc:
         print(f"check_dist_secrets: {exc}", file=sys.stderr)
         return 1
@@ -272,7 +293,7 @@ def main(argv: list[str]) -> int:
             continue
 
         allowed = wheel_allowed if path.name.endswith(".whl") else sdist_allowed
-        offenders = check(path, allowed, protected, tracked)
+        offenders = check(path, allowed, protected, head)
         if offenders:
             failed = True
             print(f"\nFAIL {path.name}: {len(offenders)} file(s) must not be published", file=sys.stderr)
@@ -285,8 +306,8 @@ def main(argv: list[str]) -> int:
 
     if failed:
         print(
-            "\nRefusing to publish. Fix the file selection in pyproject.toml or remove the\n"
-            "untracked files from the package directory, rebuild,\n"
+            "\nRefusing to publish. Fix the file selection in pyproject.toml, commit or\n"
+            "remove uncommitted files in the package directory, rebuild,\n"
             "and re-run. Never publish an artifact that fails this check: a file that\n"
             "is only protected by .gitignore or .gitattributes is NOT protected from a\n"
             "build backend.",
