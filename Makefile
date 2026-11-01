@@ -1,5 +1,6 @@
 .PHONY: tests help install venv lint isort tcheck build commit-checks prepare gitleaks distcheck pypibuild pypipush docker update-all-dockerhub-readmes
 SHELL := /usr/bin/bash
+.SHELLFLAGS := -ec
 .ONESHELL:
 
 
@@ -54,7 +55,8 @@ tcheck: venv
 
 gitleaks: venv .git/hooks/pre-commit
 	@$(venv_activated)
-	pre-commit run gitleaks --all-files
+	pre-commit run --hook-stage manual gitleaks-history
+	pre-commit run --hook-stage manual gitleaks-tree
 
 .git/hooks/pre-commit: venv
 	@$(venv_activated)
@@ -66,7 +68,7 @@ commit-checks: .git/hooks/pre-commit
 
 prepare: tests commit-checks
 
-PKG_SOURCES := networkmgmt/*
+PKG_SOURCES := $(shell find networkmgmt -type f -not -path '*/__pycache__/*')
 VENV_DEPS := requirements.txt requirements-dev.txt requirements-build.txt
 
 VERSION := $(shell $(venv_activated) > /dev/null 2>&1 && hatch version 2>/dev/null || echo HATCH_NOT_FOUND)
@@ -89,7 +91,7 @@ pypibuild: distcheck
 
 dist/.touchfile_push: dist/networkmgmt-$(VERSION).tar.gz dist/networkmgmt-$(VERSION)-py3-none-any.whl
 	@$(venv_activated)
-	$(MAKE) distcheck || exit 1
+	$(MAKE) distcheck
 	hatch publish -r main
 	@touch dist/.touchfile_push
 
@@ -98,12 +100,12 @@ pypipush: venv dist/.touchfile_push
 DOCKER_IMAGE := networkmgmt
 
 build:
-	repo_scripts/check_build_context.sh || exit 1
+	repo_scripts/check_build_context.sh
 	docker build -t $(DOCKER_IMAGE):latest .
 
 docker: venv
 	@$(venv_activated)
-	repo_scripts/check_build_context.sh || exit 1
+	repo_scripts/check_build_context.sh
 	docker build -t $(DOCKER_IMAGE):$(VERSION) -t $(DOCKER_IMAGE):latest .
 
 update-all-dockerhub-readmes:
