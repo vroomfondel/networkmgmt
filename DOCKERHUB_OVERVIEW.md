@@ -129,19 +129,7 @@ sudo networkmgmt-discover -i eth0 -t 192.0.2.0/24
 
 ### Python Library Usage (Discovery)
 
-```python
-from networkmgmt.discovery import NetworkTopologyScanner, MermaidGenerator
-
-scanner = NetworkTopologyScanner(interfaces=["eth0"], use_nmap=True)
-topology = scanner.run_discovery()
-
-# Generate Mermaid diagram
-gen = MermaidGenerator(topology, diagram_style="hierarchical")
-print(gen.generate())
-
-# Or export as JSON
-print(topology.model_dump_json(indent=2))
-```
+See the [README on GitHub](https://github.com/vroomfondel/networkmgmt#python-library-usage-discovery).
 
 ## SNMP VLAN Dump
 
@@ -271,95 +259,7 @@ networkmgmt-switchctrl --vendor cisco --host 192.168.1.254 \
 
 ## Python Library Usage (Switch Management)
 
-```python
-from networkmgmt import create_switch
-
-# Cisco Catalyst 1200
-with create_switch(
-        "cisco",
-        host="192.168.1.254",
-        username="admin",
-        password="mypass",
-        enable_password="myenable",
-) as switch:
-    switch.enable()
-
-    # Monitoring
-    info = switch.monitoring.get_system_info()
-    print(f"{info.model} — FW {info.firmware_version}")
-
-    sensors = switch.monitoring.get_sensor_data()
-    print(f"Temperature: {sensors.temperature}°C")
-
-    ports = switch.monitoring.get_port_status()
-    for p in ports:
-        print(f"  {p.port}: {'UP' if p.link_up else 'DOWN'}")
-
-    # VLAN management (uses 'vlan database' mode on C1200)
-    switch.vlan.create_vlan(100, "servers")
-    switch.vlan.assign_port_to_vlan("gi3", 100)
-
-    # LACP (uses 'mode auto' on C1200)
-    switch.lacp.create_port_channel(1, ["gi5", "gi6"])
-```
-
-```python
-# QNAP QSW
-with create_switch("qnap", host="192.168.1.1", password="admin123") as switch:
-    switch.enable()  # auto-generates enable password from serial
-    info = switch.monitoring.get_system_info()
-    print(info.model)
-
-# QNAP QSW: declarative VLAN reconcile over REST
-from networkmgmt.switchctrl.vendors.qnap.vlan_rest import PortMembership
-
-with create_switch("qnap", host="192.168.1.1", password="admin123", rest_delay=0.3) as switch:
-    result = switch.rest_vlan.apply_port_membership(
-        [1, 100],
-        {"3": PortMembership(untagged=100), "4": PortMembership(tagged=[100])},
-        protect_ports=["11"],
-    )
-    print(result)
-```
-
-```python
-# Netgear Smart Managed Pro (S3300 stack) over SNMPv3 — needs networkmgmt[snmp]
-with create_switch(
-        "netgear",
-        host="192.168.1.38",
-        snmp_user="monitor",
-        auth_key="authpass",
-        priv_key="privpass",
-        web_password="webpass",  # only for static routes
-) as switch:
-    print(switch.monitoring.get_system_info().model)
-
-    switch.vlan.create_vlan(20, "iot")
-    switch.vlan.assign_port_to_vlan("1/g5", 20)  # untagged; also sets the PVID
-    switch.port.disable_port("1/g6")
-
-    routing = switch.routing
-    routing.set_interface(20, "192.168.20.1/24")
-    routing.add_static_route("10.9.0.0/16", "192.168.20.254")
-
-    switch.save_config()  # running -> startup, otherwise lost on reboot
-```
-
-```python
-# Netgear Smart Managed Plus (GS105E/GS108E/GS305E) — needs networkmgmt[netgear-plus]
-from networkmgmt.switchctrl.vendors.netgear_plus.managers import PortVlanSpec
-
-with create_switch("netgear_plus", host="192.168.1.5", password="secret") as switch:
-    plan = switch.vlan.reconcile(
-        [1, 20, 101],
-        {
-            1: PortVlanSpec(untagged=1, tagged=[20, 101]),
-            2: PortVlanSpec(untagged=20),  # untagged also sets the PVID
-        },
-        purge_vlans=True,
-    )
-    print(plan.render(), plan.changed)
-```
+See the [README on GitHub](https://github.com/vroomfondel/networkmgmt#python-library-usage-switch-management).
 
 ## Vendor-Specific Notes
 
@@ -421,79 +321,11 @@ The `ansible/` directory contains stand-alone Ansible modules (no collection pac
 
 ## Architecture
 
-```
-networkmgmt/
-├── __init__.py              # Public API: create_switch(), list_vendors()
-├── __main__.py              # Orchestrator CLI — dispatches to sub-CLIs
-├── snmp/                    # Shared SNMP core (optional pysnmp): credentials, session, polling, portlists
-├── switchctrl/              # Multi-vendor switch management
-│   ├── __init__.py          #   Re-exports: create_switch, list_vendors, SwitchError
-│   ├── cli.py               #   Switch management CLI (networkmgmt-switchctrl)
-│   ├── factory.py           #   Vendor registry and factory
-│   ├── exceptions.py        #   Exception hierarchy
-│   ├── base/                #   Abstract base classes
-│   │   ├── client.py        #     BaseSwitchClient
-│   │   ├── managers.py      #     BaseMonitoringManager, BaseVLANManager, ...
-│   │   └── transport.py     #     BaseTransport
-│   ├── models/              #   Dataclasses (vendor-agnostic)
-│   │   ├── port.py          #     PortConfig, PortStatus, PortSpeed, ...
-│   │   ├── vlan.py          #     VLAN, TrunkConfig
-│   │   ├── stats.py         #     PortStatistics
-│   │   └── system.py        #     SystemInfo, SensorData, LACPInfo
-│   └── vendors/
-│       ├── common/          #   Shared Cisco-style CLI transport & managers
-│       │   ├── cisco_cli.py #     CiscoCLITransport (SSH + paramiko)
-│       │   └── cisco_managers.py  CiscoVLANManager, CiscoPortManager, CiscoLACPManager
-│       ├── cisco/           #   Cisco Catalyst 1200
-│       │   ├── client.py    #     CiscoSwitch — SSH only
-│       │   └── managers.py  #     CiscoCLIMonitoringManager, CiscoCatalyst*Manager
-│       ├── mikrotik/        #   MikroTik RouterOS
-│       │   ├── client.py    #     MikroTikSwitch
-│       │   ├── managers.py  #     MikroTik*Manager
-│       │   ├── rest.py      #     MikroTikRESTTransport
-│       │   └── ssh.py       #     RouterOSTransport
-│       ├── qnap/            #   QNAP QSW
-│       │   ├── client.py    #     QNAPSwitch
-│       │   ├── rest.py      #     QNAPRESTTransport, QNAPMonitoringManager
-│       │   ├── vlan_rest.py #     QNAPRESTVLANManager (apply_port_membership)
-│       │   └── utils.py     #     generate_enable_password()
-│       ├── netgear/         #   Netgear Smart Managed Pro (SNMP)
-│       │   ├── client.py    #     NetgearSwitch
-│       │   ├── backend.py   #     SNMP backend (read-back polling, save)
-│       │   ├── snmp_managers.py  Netgear*Manager
-│       │   ├── routing.py   #     NetgearRoutingManager
-│       │   └── web.py       #     NetgearWeb (static routes)
-│       └── netgear_plus/    #   Netgear Smart Managed Plus (web UI)
-│           ├── client.py    #     NetgearPlusSwitch
-│           ├── managers.py  #     NetgearPlus*Manager (reconcile)
-│           └── sdk.py       #     netgear-tool wrapper
-├── discovery/               # Network topology discovery
-│   ├── __init__.py          #   Public API: NetworkTopologyScanner, MermaidGenerator, ...
-│   ├── cli.py               #   Discovery CLI (networkmgmt-discover)
-│   ├── models.py            #   Pydantic models: NetworkTopology, DiscoveredHost, ...
-│   ├── _util.py             #   Shared helpers: _run_cmd, _validate_*, _strip_hostname
-│   ├── oui.py               #   IEEE OUI database loading and vendor lookup
-│   ├── categorize.py        #   Device category classification rules
-│   ├── scanner.py           #   NetworkTopologyScanner (ARP, ping, nmap, DNS, traceroute)
-│   ├── snmp.py              #   SnmpBridgeDiscovery (SNMP MAC table queries)
-│   ├── lldp.py              #   LldpDiscovery (SSH + lldpctl)
-│   └── mermaid.py           #   MermaidGenerator (flowchart diagram output)
-└── snmp_vlan_dump/          # SNMP VLAN-port dump
-    ├── __init__.py
-    ├── cli.py               #   VLAN dump CLI (networkmgmt-vlan-dump)
-    ├── collector.py         #   VlanDataCollector
-    ├── formatters.py        #   TerminalFormatter, MarkdownFormatter
-    ├── mermaid.py           #   VlanMermaidGenerator
-    └── snmp.py              #   SNMP operations
-```
+See the [README on GitHub](https://github.com/vroomfondel/networkmgmt#architecture).
 
 ## Adding a New Vendor
 
-1. Create `networkmgmt/switchctrl/vendors/<name>/` with `__init__.py`, `client.py`, and optionally `managers.py`
-2. Decorate your client class with `@register_vendor("<name>")`
-3. Add `import networkmgmt.switchctrl.vendors.<name>` to `networkmgmt/switchctrl/vendors/__init__.py`
-4. The CLI picks it up automatically via `list_vendors()`
-
+See the [README on GitHub](https://github.com/vroomfondel/networkmgmt#adding-a-new-vendor).
 
 ## License
 This project is licensed under the LGPL where applicable/possible — see [LICENSE.md](https://github.com/vroomfondel/networkmgmt/blob/main/LICENSE.md). Some files/parts may use other licenses: [MIT](https://github.com/vroomfondel/networkmgmt/blob/main/LICENSEMIT.md) | [GPL](https://github.com/vroomfondel/networkmgmt/blob/main/LICENSEGPL.md) | [LGPL](https://github.com/vroomfondel/networkmgmt/blob/main/LICENSELGPL.md). Always check per‑file headers/comments.
