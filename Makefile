@@ -115,20 +115,31 @@ update-all-dockerhub-readmes:
 	TOKEN=$$(curl -s -X POST https://hub.docker.com/v2/users/login/ \
 	  -H "Content-Type: application/json" \
 	  -d '{"username":"'"$$USERNAME"'","password":"'"$$PASSWORD"'"}' \
-	  | jq -r .token) && \
+	  | jq -r '.token // empty') && \
+	if [ -z "$$TOKEN" ]; then echo "Docker Hub login failed (no token returned)" >&2; exit 1; fi && \
+	RC=0 && \
 	for mapping in \
 	  ".:xomoxcc/networkmgmt"; do \
 	  DIR=$$(echo "$$mapping" | cut -d: -f1) && \
 	  REPO=$$(echo "$$mapping" | cut -d: -f2) && \
 	  FILE="$$DIR/DOCKERHUB_OVERVIEW.md" && \
 	  if [ -f "$$FILE" ]; then \
-	    echo "Updating $$REPO from $$FILE..." && \
-	    curl -s -X PATCH "https://hub.docker.com/v2/repositories/$$REPO/" \
+	    CHARS=$$(wc -m < "$$FILE") && \
+	    echo "Updating $$REPO from $$FILE ($$CHARS chars)..." && \
+	    if [ "$$CHARS" -gt 25000 ]; then echo "  WARNING: exceeds Docker Hub full_description limit of 25000 chars" >&2; fi && \
+	    RESP=$$(curl -s -w '\n%{http_code}' -X PATCH "https://hub.docker.com/v2/repositories/$$REPO/" \
 	      -H "Authorization: Bearer $$TOKEN" \
 	      -H "Content-Type: application/json" \
-	      -d "{\"full_description\": $$(jq -Rs . "$$FILE")}" \
-	      | jq -r '.full_description | length | "  Updated: \(.) chars"'; \
+	      -d "{\"full_description\": $$(jq -Rs . "$$FILE")}") && \
+	    CODE=$$(printf '%s\n' "$$RESP" | tail -n1) && \
+	    BODY=$$(printf '%s\n' "$$RESP" | sed '$$d') && \
+	    if [ "$$CODE" = "200" ]; then \
+	      printf '%s\n' "$$BODY" | jq -r '"  Updated: \(.full_description | length) chars"'; \
+	    else \
+	      echo "  FAILED: HTTP $$CODE" >&2; printf '%s\n' "$$BODY" >&2; RC=1; \
+	    fi; \
 	  else \
 	    echo "Skipping $$REPO - $$FILE not found"; \
 	  fi; \
-	done
+	done; \
+	exit $$RC
