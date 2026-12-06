@@ -483,10 +483,10 @@ The `ansible/` directory is the Ansible collection `vroomfondel.networkmgmt`, wi
 
 ### 1. Python dependencies
 
-The modules run on the controller (`connection: local`) and import their libraries from the Python environment that runs `ansible-playbook`; the Netgear Pro and QNAP modules use this package itself. `ansible-galaxy` does not install them:
+The modules run on the controller (`connection: local`) and import their libraries from the Python environment that runs `ansible-playbook`; every module uses this package itself. `ansible-galaxy` does not install them:
 
 ```bash
-pip install ansible 'networkmgmt[snmp]>=0.0.5' netgear-tool fritzconnection
+pip install ansible 'networkmgmt[snmp,fritzbox]>=0.0.6' netgear-tool
 ```
 
 Only the packages of the families you use are needed; [ansible/requirements.txt](https://github.com/vroomfondel/networkmgmt/blob/main/ansible/requirements.txt) lists which module needs what.

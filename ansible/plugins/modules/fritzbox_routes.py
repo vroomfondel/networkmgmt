@@ -9,7 +9,7 @@ description:
   - Declared routes are created or re-created when the gateway differs, and enabled afterwards (new entries start disabled); undeclared ones stay unless C(purge).
   - The user needs the FRITZ!Box right "FRITZ!Box Einstellungen".
 requirements:
-  - fritzconnection
+  - networkmgmt[fritzbox] >= 0.0.6
 options:
   host:
     description: FRITZ!Box IP or hostname.
@@ -48,41 +48,25 @@ EXAMPLES = r"""
       - {dest: 192.168.50.0/24, gateway: 192.168.178.2}
 """
 
-import ipaddress
+from dataclasses import asdict
 
 from ansible.module_utils.basic import AnsibleModule
+from ansible_collections.vroomfondel.networkmgmt.plugins.module_utils.networkmgmt_common import check_requirements
 
 try:
-    from fritzconnection import FritzConnection
     from fritzconnection.core.exceptions import FritzConnectionException
-
-    HAS_FRITZCONNECTION = True
+    from networkmgmt.fritzbox.facts import connect
+    from networkmgmt.fritzbox.routes import RouteReconcileError, reconcile_routes
 except ImportError:
-    HAS_FRITZCONNECTION = False
-
-SERVICE = "Layer3Forwarding1"
-ANY = "0.0.0.0"
+    pass
 
 
-def _read(fc):
-    routes = {}
-    for idx in range(int(fc.call_action(SERVICE, "GetForwardNumberOfEntries")["NewForwardNumberOfEntries"])):
-        e = fc.call_action(SERVICE, "GetGenericForwardingEntry", NewForwardingIndex=idx)
-        net = ipaddress.IPv4Network("%s/%s" % (e["NewDestIPAddress"], e["NewDestSubnetMask"]))
-        row = dict(gateway=e["NewGatewayIPAddress"], enabled=bool(int(e["NewEnable"])))
-        # the box keeps disabled duplicates of a destination; the enabled one is the route that counts
-        if row["enabled"] or str(net) not in routes:
-            routes[str(net)] = row
-    return routes
-
-
-def _render(routes):
-    return "".join("route %-18s via %-15s%s\n" % (d, r["gateway"], "" if r["enabled"] else " (disabled)") for d, r in sorted(routes.items()))
-
-
-def _key(dest):
-    net = ipaddress.IPv4Network(dest)
-    return dict(NewDestIPAddress=str(net.network_address), NewDestSubnetMask=str(net.netmask), NewSourceIPAddress=ANY, NewSourceSubnetMask=ANY)
+def _result(res):
+    out = asdict(res)
+    before, after = out.pop("before"), out.pop("after")
+    if before or after:
+        out["diff"] = dict(before=before, after=after)
+    return out
 
 
 def main():
@@ -97,57 +81,18 @@ def main():
         ),
         supports_check_mode=True,
     )
+    check_requirements(module, snmp=False)
     p = module.params
-    if not HAS_FRITZCONNECTION:
-        module.fail_json(msg="fritzconnection is required on the controller")
-
-    want = {}
-    for r in p["routes"]:
-        unknown = set(r) - {"dest", "gateway"}
-        if unknown:
-            module.fail_json(msg="route %s: unknown keys %s" % (r, sorted(unknown)))
-        try:
-            want[str(ipaddress.IPv4Network(r["dest"]))] = dict(gateway=str(ipaddress.IPv4Address(r["gateway"])), enabled=True)
-        except (KeyError, ValueError) as e:
-            module.fail_json(msg="route %s: %s" % (r, e))
-
     try:
-        fc = FritzConnection(address=p["host"], user=p["user"], password=p["password"], timeout=p["timeout"])
-        current = _read(fc)
-        target = dict(current) if not p["purge"] else {}
-        target.update(want)
-        enable = sorted(d for d in want if d in current and not current[d]["enabled"] and current[d]["gateway"] == target[d]["gateway"])
-        delete = sorted(d for d in current if current[d] != target.get(d) and d not in enable)
-        add = sorted(d for d in target if current.get(d) != target[d] and d not in enable)
-        result = dict(changed=bool(delete or add or enable), routes_added=add, routes_deleted=delete, routes_enabled=enable, routes=current)
-        if not result["changed"]:
-            module.exit_json(**result)
-        result["diff"] = dict(before=_render(current), after=_render(target))
-        if module.check_mode:
-            module.exit_json(**result)
-        for d in delete:
-            fc.call_action(SERVICE, "DeleteForwardingEntry", **_key(d))
-        for d in add:
-            fc.call_action(
-                SERVICE,
-                "AddForwardingEntry",
-                NewType="Host",
-                NewGatewayIPAddress=target[d]["gateway"],
-                NewInterface="LanHostConfigManagement1",
-                NewForwardingMetric=0,
-                **_key(d)
-            )
-        # the box creates every entry disabled
-        for d in add + enable:
-            fc.call_action(SERVICE, "SetForwardingEntryEnable", NewEnable=1, **_key(d))
-        got = _read(fc)
-        if {d: got.get(d) for d in target} != target:
-            result["diff"] = dict(before=_render(target), after=_render(got))
-            module.fail_json(msg="FRITZ!Box did not apply the routes (diff: wanted -> read back)", **result)
-        result["routes"] = got
+        fc = connect(p["host"], p["user"], p["password"], p["timeout"])
+        res = reconcile_routes(fc, p["routes"], p["purge"], dry_run=module.check_mode)
+    except ValueError as e:
+        module.fail_json(msg=str(e))
+    except RouteReconcileError as e:
+        module.fail_json(msg=str(e), **_result(e.result))
     except FritzConnectionException as e:
         module.fail_json(msg="TR-064 on %s: %s" % (p["host"], e))
-    module.exit_json(**result)
+    module.exit_json(**_result(res))
 
 
 if __name__ == "__main__":

@@ -1,7 +1,3 @@
-# Netgear Smart Managed Pro and QNAP QSW: the modules run on the networkmgmt library
-networkmgmt[snmp]>=0.0.5
-# Netgear Smart Managed Plus
+# every module runs on the networkmgmt library; netgear-tool only for Netgear Smart Managed Plus
+networkmgmt[snmp,fritzbox]>=0.0.6
 netgear-tool
-# FRITZ!Box (fritzbox_facts, fritzbox_routes; fritzbox_static_leases needs only requests)
-fritzconnection
-requests

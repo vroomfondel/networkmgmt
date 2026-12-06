@@ -33,14 +33,14 @@ ansible/                 collection root (galaxy.yml)
 
 Install the dependencies of the families you use into the Python environment that runs `ansible-playbook`; `ansible-galaxy` does not install them.
 
-| Family       | pip packages                  |
-|--------------|-------------------------------|
-| Netgear Plus | `netgear-tool`                |
-| Netgear Pro  | `networkmgmt[snmp]>=0.0.5`    |
-| QNAP QSW     | `networkmgmt>=0.0.5`          |
-| FRITZ!Box    | `fritzconnection`, `requests` |
+| Family       | pip packages                              |
+|--------------|-------------------------------------------|
+| Netgear Plus | `networkmgmt>=0.0.6`, `netgear-tool`      |
+| Netgear Pro  | `networkmgmt[snmp]>=0.0.6`                |
+| QNAP QSW     | `networkmgmt>=0.0.6`                      |
+| FRITZ!Box    | `networkmgmt[fritzbox]>=0.0.6`            |
 
-The Netgear Pro and QNAP modules are thin wrappers around the [networkmgmt](https://pypi.org/project/networkmgmt/) library (`networkmgmt.switchctrl.vendors.netgear.declarative`, `NetgearRoutingManager.reconcile`, `QNAPRESTVLANManager.apply_port_membership`); without it they fail with a message naming the missing package.
+Every module is a thin wrapper around the [networkmgmt](https://pypi.org/project/networkmgmt/) library (`networkmgmt.switchctrl.vendors.netgear.declarative`, `NetgearRoutingManager.reconcile`, `NetgearPlusVLANManager.reconcile`, `QNAPRESTVLANManager.apply_port_membership`, `networkmgmt.fritzbox`); without it they fail with a message naming the missing package.
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
@@ -459,4 +459,4 @@ A FRITZ!Box in IP client mode (for example a 7510 behind another box) rejects ev
 
 ## Relation to `networkmgmt.switchctrl`
 
-The Python library `networkmgmt.switchctrl` in this project encodes the same hardware findings for scripts and services; these modules expose them to playbooks. The FRITZ!Box modules have no counterpart in the library. Use the library when you need the switches from Python, the modules when you want declarative, idempotent runs with check mode and diff.
+The Python library `networkmgmt.switchctrl` in this project encodes the same hardware findings for scripts and services; these modules expose them to playbooks. The FRITZ!Box modules wrap `networkmgmt.fritzbox`. Use the library when you need the switches from Python, the modules when you want declarative, idempotent runs with check mode and diff.

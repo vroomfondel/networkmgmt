@@ -1,5 +1,5 @@
-MIN_NETWORKMGMT = (0, 0, 5)
-REQUIREMENT = "networkmgmt[snmp] >= 0.0.5 is required on the controller (pip install 'networkmgmt[snmp]>=0.0.5')"
+MIN_NETWORKMGMT = (0, 0, 6)
+REQUIREMENT = "networkmgmt[snmp,fritzbox] >= 0.0.6 is required on the controller (pip install 'networkmgmt[snmp,fritzbox]>=0.0.6')"
 
 try:
     import networkmgmt
