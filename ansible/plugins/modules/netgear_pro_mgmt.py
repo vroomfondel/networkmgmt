@@ -10,7 +10,7 @@ description:
   - The firmware rejects a VLAN routing interface in the management subnet, so moving the management IP away frees that subnet for routing.
   - Writes only the running config. Playbooks persist it with a C(netgear_pro_save) handler.
 requirements:
-  - pysnmp >= 7
+  - networkmgmt[snmp] >= 0.0.5
 options:
   host:
     description: Switch IP or hostname; must not be the management address itself.
@@ -74,96 +74,23 @@ EXAMPLES = r"""
     address: 198.51.100.38/24
 """
 
-import asyncio
-import ipaddress
-import socket
-import time
-
 from ansible.module_utils.basic import AnsibleModule
-from ansible_collections.vroomfondel.networkmgmt.plugins.module_utils.netgear_snmp import (
+from ansible_collections.vroomfondel.networkmgmt.plugins.module_utils.networkmgmt_common import (
     CONNECTION_ARGS,
     CONNECTION_CONSTRAINTS,
-    HAS_PYSNMP,
-    SnmpError,
-    SnmpSession,
-    mask_to_prefix,
-    prefix_to_mask,
+    check_requirements,
+    netgear_backend,
 )
 
 try:
-    from pysnmp.hlapi.v3arch.asyncio import IpAddress
-
-    HAS_IPADDRESS = True
+    from networkmgmt.switchctrl.exceptions import SwitchError
+    from networkmgmt.switchctrl.vendors.netgear.routing import NetgearRoutingManager
 except ImportError:
-    HAS_IPADDRESS = False
-
-NETWORK = "1.3.6.1.4.1.4526.11.1.2.3"
-MGMT_IP, MGMT_MASK, MGMT_GATEWAY, MGMT_PROTOCOL, MGMT_VLAN = ("%s.%d.0" % (NETWORK, i) for i in (1, 2, 3, 7, 11))
-PROTOCOL_NONE = 1
+    pass
 
 
-class Fail(Exception):
-    def __init__(self, msg, **result):
-        super().__init__(msg)
-        self.result = result
-
-
-async def _read(s):
-    ip, mask, gw = [(await s.get(oid)).prettyPrint() for oid in (MGMT_IP, MGMT_MASK, MGMT_GATEWAY)]
-    return dict(address="%s/%d" % (ip, mask_to_prefix(mask)), gateway=gw), int(await s.get(MGMT_PROTOCOL)), int(await s.get(MGMT_VLAN))
-
-
-def _render(state):
-    return "address %s\ngateway %s\n" % (state["address"], state["gateway"])
-
-
-async def _run(params, check_mode):
-    try:
-        iface = ipaddress.IPv4Interface(params["address"])
-        gateway = str(ipaddress.IPv4Address(params["gateway"]))
-    except ValueError as e:
-        raise Fail("address must be a.b.c.d/len, gateway a.b.c.d (%s)" % e)
-    want = dict(address=str(iface), gateway=gateway)
-    if gateway != "0.0.0.0" and ipaddress.IPv4Address(gateway) not in iface.network:
-        raise Fail("gateway %s is not in %s" % (gateway, iface.network))
-
-    s = SnmpSession(params)
-    result = dict(changed=False)
-    try:
-        await s.open()
-        current, protocol, vlan = await _read(s)
-        result.update(management_vlan=vlan, before=current)
-        if current == want:
-            return result
-        if protocol != PROTOCOL_NONE:
-            raise Fail("management address comes from bootp/dhcp (agentNetworkConfigProtocol=%d), set it to none first" % protocol, **result)
-        host_ip = socket.gethostbyname(params["host"])
-        if host_ip in (current["address"].split("/")[0], str(iface.ip)):
-            raise Fail("refusing to change the management address over itself (%s), use a routing interface address as host" % host_ip, **result)
-
-        result.update(changed=True, diff=dict(before=_render(current), after=_render(want)))
-        if check_mode:
-            return result
-        # the agent commits one varbind at a time and rejects an address the current gateway is not in
-        if current["gateway"] != "0.0.0.0":
-            await s.set((MGMT_GATEWAY, IpAddress("0.0.0.0")))
-        if current["address"] != want["address"]:
-            await s.set((MGMT_IP, IpAddress(str(iface.ip))), (MGMT_MASK, IpAddress(prefix_to_mask(iface.network.prefixlen))))
-        if gateway != "0.0.0.0":
-            await s.set((MGMT_GATEWAY, IpAddress(gateway)))
-        deadline = time.monotonic() + params["settle_wait"]
-        while True:
-            got = (await _read(s))[0]
-            if got == want:
-                return result
-            if time.monotonic() > deadline:
-                result["diff"] = dict(before=_render(want), after=_render(got))
-                raise Fail("switch did not apply the management address within %ss (diff: wanted -> read back)" % params["settle_wait"], **result)
-            await asyncio.sleep(1)
-    except SnmpError as e:
-        raise Fail(str(e), **result)
-    finally:
-        s.close()
+def _render(address, gateway):
+    return "address %s\ngateway %s\n" % (address, gateway)
 
 
 def main():
@@ -177,12 +104,28 @@ def main():
         supports_check_mode=True,
         **CONNECTION_CONSTRAINTS,
     )
-    if not HAS_PYSNMP or not HAS_IPADDRESS:
-        module.fail_json(msg="pysnmp >= 7 is required on the controller")
+    check_requirements(module)
+    p = module.params
+    backend = netgear_backend(p, settle_timeout=p["settle_wait"])
+    manager = NetgearRoutingManager(backend)
+    result = dict(changed=False)
     try:
-        result = asyncio.run(_run(module.params, module.check_mode))
-    except Fail as e:
-        module.fail_json(msg=str(e), **e.result)
+        cur = manager.get_management()
+        result.update(management_vlan=cur.vlan, before=dict(address=cur.address, gateway=cur.gateway))
+        changed = manager.set_management(p["address"], p["gateway"], dry_run=module.check_mode)
+        if changed:
+            want = manager.get_management() if not module.check_mode else None
+            result.update(
+                changed=True,
+                diff=dict(
+                    before=_render(cur.address, cur.gateway),
+                    after=_render(want.address, want.gateway) if want else _render(p["address"], p["gateway"]),
+                ),
+            )
+    except SwitchError as e:
+        module.fail_json(msg=str(e), **result)
+    finally:
+        backend.session.close()
     module.exit_json(**result)
 
 

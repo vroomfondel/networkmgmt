@@ -9,7 +9,7 @@ description:
   - Logs in to C(/api/v1/users/login), GETs a list of endpoints and returns each C(result) unchanged.
   - Endpoints the model does not offer are reported in C(qnap.unavailable) instead of failing the task.
 requirements:
-  - requests
+  - networkmgmt >= 0.0.5
 options:
   host:
     description: Switch IP or hostname.
@@ -54,13 +54,14 @@ EXAMPLES = r"""
     password: "{{ qnap_password }}"
 """
 
-import time
-
 from ansible.module_utils.basic import AnsibleModule
-from ansible_collections.vroomfondel.networkmgmt.plugins.module_utils.qnap_qss import HAS_REQUESTS, QssClient, QssError
+from ansible_collections.vroomfondel.networkmgmt.plugins.module_utils.networkmgmt_common import check_requirements
 
-if HAS_REQUESTS:
-    import requests
+try:
+    from networkmgmt.switchctrl.exceptions import SwitchError
+    from networkmgmt.switchctrl.vendors.qnap.rest import QNAPMonitoringManager, QNAPRESTTransport
+except ImportError:
+    pass
 
 DEFAULT_ENDPOINTS = [
     "system/board",
@@ -100,32 +101,21 @@ def main():
         ),
         supports_check_mode=True,
     )
-    if not HAS_REQUESTS:
-        module.fail_json(msg="python requests is required on the controller")
+    check_requirements(module, snmp=False)
     p = module.params
-
-    client = QssClient(p["host"], p["port"], p["validate_certs"], p["timeout"])
+    transport = QNAPRESTTransport(
+        p["host"], p["password"], p["username"], p["port"], p["validate_certs"], p["delay"], p["timeout"]
+    )
     try:
-        client.login(p["username"], p["password"])
-    except (QssError, requests.RequestException) as e:
+        transport.connect()
+    except SwitchError as e:
         module.fail_json(msg="login to %s failed: %s" % (p["host"], e))
-
-    facts = {}
-    unavailable = {}
     try:
-        paths = p["endpoints"] or DEFAULT_ENDPOINTS
-        for i, path in enumerate(paths):
-            path = path.strip("/")
-            try:
-                facts[path.replace("/", "_")] = client.get(path)
-            except (QssError, requests.RequestException) as e:
-                unavailable[path] = str(e)
-            if p["delay"] and i < len(paths) - 1:
-                time.sleep(p["delay"])
+        got = QNAPMonitoringManager(transport).get_facts(p["endpoints"] or DEFAULT_ENDPOINTS)
     finally:
-        client.logout()
-
-    facts["unavailable"] = unavailable
+        transport.disconnect()
+    facts = dict(got["facts"])
+    facts["unavailable"] = got["unavailable"]
     module.exit_json(changed=False, ansible_facts={"qnap": facts})
 
 

@@ -8,7 +8,7 @@ description:
   - Meant as a handler notified by the config tasks, so a play saves once at its end and a failed play saves nothing.
   - Always reports changed; in check mode nothing is written.
 requirements:
-  - pysnmp >= 7
+  - networkmgmt[snmp] >= 0.0.5
 options:
   host:
     description: Switch IP or hostname.
@@ -63,26 +63,21 @@ EXAMPLES = r"""
     priv_key: "{{ netgear_snmp_priv_key }}"
 """
 
-import asyncio
+import time
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible_collections.vroomfondel.networkmgmt.plugins.module_utils.netgear_snmp import (
+from ansible_collections.vroomfondel.networkmgmt.plugins.module_utils.networkmgmt_common import (
     CONNECTION_ARGS,
     CONNECTION_CONSTRAINTS,
-    HAS_PYSNMP,
-    SnmpError,
-    SnmpSession,
-    save_config,
+    check_requirements,
+    netgear_backend,
 )
 
-
-async def _run(params):
-    s = SnmpSession(params)
-    try:
-        await s.open()
-        await save_config(s, params["save_timeout"])
-    finally:
-        s.close()
+try:
+    from networkmgmt.snmp import SnmpError, integer
+    from networkmgmt.switchctrl.vendors.netgear import oids
+except ImportError:
+    pass
 
 
 def main():
@@ -91,14 +86,25 @@ def main():
         supports_check_mode=True,
         **CONNECTION_CONSTRAINTS,
     )
-    if not HAS_PYSNMP:
-        module.fail_json(msg="pysnmp >= 7 is required on the controller")
+    check_requirements(module)
     if module.check_mode:
         module.exit_json(changed=True)
+    backend = netgear_backend(module.params)
+    s = backend.session
     try:
-        asyncio.run(_run(module.params))
+        s.set((oids.SAVE_CONFIG, integer(oids.SAVE_REQUEST)))
+        deadline = time.monotonic() + module.params["save_timeout"]
+        while True:
+            time.sleep(1)
+            status = s.get_int(oids.SAVE_STATUS)
+            if status == oids.SAVE_COMPLETE:
+                break
+            if status == oids.SAVE_FAILED or time.monotonic() > deadline:
+                module.fail_json(msg="saving the configuration failed (agentSaveConfigStatus=%d)" % status)
     except SnmpError as e:
         module.fail_json(msg=str(e))
+    finally:
+        s.close()
     module.exit_json(changed=True, saved=True)
 
 

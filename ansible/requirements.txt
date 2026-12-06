@@ -1,7 +1,7 @@
-# Netgear Smart Managed Pro, QNAP QSW, FRITZ!Box web UI
-requests
-pysnmp>=7
+# Netgear Smart Managed Pro and QNAP QSW: the modules run on the networkmgmt library
+networkmgmt[snmp]>=0.0.5
 # Netgear Smart Managed Plus
 netgear-tool
-# FRITZ!Box TR-064 (fritzbox_facts, fritzbox_routes)
+# FRITZ!Box (fritzbox_facts, fritzbox_routes; fritzbox_static_leases needs only requests)
 fritzconnection
+requests

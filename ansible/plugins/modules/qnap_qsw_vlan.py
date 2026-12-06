@@ -9,7 +9,7 @@ description:
   - QSS has no PVID setting; the untagged membership is the port's native/access VLAN, so a port gets at most one.
   - One write per changed VLAN, serialised with C(delay); the result is read back and compared.
 requirements:
-  - requests
+  - networkmgmt >= 0.0.5
 options:
   host:
     description: Switch IP or hostname.
@@ -81,62 +81,15 @@ EXAMPLES = r"""
     protect_ports: ["11"]
 """
 
-import time
-
 from ansible.module_utils.basic import AnsibleModule
-from ansible_collections.vroomfondel.networkmgmt.plugins.module_utils.qnap_qss import HAS_REQUESTS, QssClient, QssError
+from ansible_collections.vroomfondel.networkmgmt.plugins.module_utils.networkmgmt_common import check_requirements
 
-if HAS_REQUESTS:
-    import requests
-
-
-def _port_key(p):
-    return (0, int(p), "") if str(p).isdigit() else (1, 0, str(p))
-
-
-def _fmt_ports(ports):
-    nums = sorted(int(p) for p in ports if str(p).isdigit())
-    parts = []
-    for n in nums:
-        if parts and parts[-1][1] == n - 1:
-            parts[-1][1] = n
-        else:
-            parts.append([n, n])
-    out = ["%d" % a if a == b else "%d-%d" % (a, b) for a, b in parts]
-    out += sorted(str(p) for p in ports if not str(p).isdigit())
-    return ",".join(out) or "-"
-
-
-def _render(table):
-    lines = []
-    for vid in sorted(table, key=int):
-        members = table[vid]
-        tagged = [p for p, t in members.items() if t]
-        untagged = [p for p, t in members.items() if not t]
-        lines.append("VLAN %4s  tagged %-24s untagged %s" % (vid, _fmt_ports(tagged), _fmt_ports(untagged)))
-    return "\n".join(lines) + "\n"
-
-
-def _read_table(client):
-    return {str(v["key"]): {str(m["Port"]): bool(m["Tagged"]) for m in v.get("val") or []} for v in client.get("vlan") or []}
-
-
-def _desired_table(current, vlans, ports, purge):
-    desired = {vid: dict(members) for vid, members in current.items()}
-    for vid in vlans:
-        desired.setdefault(vid, {})
-    if purge:
-        for vid in list(desired):
-            if vid not in vlans and vid != "1":
-                del desired[vid]
-    for port, cfg in ports.items():
-        for members in desired.values():
-            members.pop(port, None)
-        for vid in cfg["tagged"]:
-            desired[vid][port] = True
-        if cfg["untagged"] is not None:
-            desired[cfg["untagged"]][port] = False
-    return desired
+try:
+    from networkmgmt.switchctrl.exceptions import SwitchError
+    from networkmgmt.switchctrl.vendors.qnap.rest import QNAPRESTTransport
+    from networkmgmt.switchctrl.vendors.qnap.vlan_rest import PortMembership, QNAPRESTVLANManager
+except ImportError:
+    pass
 
 
 def _normalize_ports(module, ports, vlans):
@@ -146,15 +99,14 @@ def _normalize_ports(module, ports, vlans):
         unknown = set(cfg) - {"untagged", "tagged"}
         if unknown:
             module.fail_json(msg="port %s: unknown keys %s" % (port, sorted(unknown)))
-        untagged = cfg.get("untagged")
-        untagged = None if untagged is None else str(untagged)
-        tagged = [str(v) for v in cfg.get("tagged") or []]
-        for vid in tagged + ([untagged] if untagged else []):
+        untagged = None if cfg.get("untagged") is None else int(cfg["untagged"])
+        tagged = [int(v) for v in cfg.get("tagged") or []]
+        for vid in tagged + ([untagged] if untagged is not None else []):
             if vid not in vlans:
                 module.fail_json(msg="port %s references VLAN %s, which is not in vlans" % (port, vid))
         if untagged in tagged:
             module.fail_json(msg="port %s: VLAN %s is both tagged and untagged" % (port, untagged))
-        out[str(port)] = {"untagged": untagged, "tagged": tagged}
+        out[str(port)] = PortMembership(untagged=untagged, tagged=tagged)
     return out
 
 
@@ -177,83 +129,41 @@ def main():
         ),
         supports_check_mode=True,
     )
-    if not HAS_REQUESTS:
-        module.fail_json(msg="python requests is required on the controller")
+    check_requirements(module, snmp=False)
     p = module.params
-    vlans = [str(v) for v in p["vlans"]]
-    ports = _normalize_ports(module, p["ports"], vlans)
-    mgmt = str(p["mgmt_vlan"])
-
-    client = QssClient(p["host"], p["port"], p["validate_certs"], p["timeout"])
+    ports = _normalize_ports(module, p["ports"], p["vlans"])
+    transport = QNAPRESTTransport(
+        p["host"], p["password"], p["username"], p["port"], p["validate_certs"], p["delay"], p["timeout"]
+    )
     try:
-        client.login(p["username"], p["password"])
-    except (QssError, requests.RequestException) as e:
+        transport.connect()
+    except SwitchError as e:
         module.fail_json(msg="login to %s failed: %s" % (p["host"], e))
-
-    result = dict(changed=False)
     try:
-        current = _read_table(client)
-        desired = _desired_table(current, vlans, ports, p["purge_vlans"])
-
-        for port in p["protect_ports"]:
-            before = current.get(mgmt, {}).get(port)
-            after = desired.get(mgmt, {}).get(port)
-            if before != after:
-                module.fail_json(
-                    msg="refusing to change protected port %s in mgmt VLAN %s (%s -> %s)" % (port, mgmt, before, after)
-                )
-
-        to_create = sorted((v for v in desired if v not in current), key=int)
-        to_delete = sorted((v for v in current if v not in desired), key=int)
-        to_edit = sorted((v for v in desired if v in current and desired[v] != current[v]), key=int)
-        unmanaged = sorted((v for v in current if v not in vlans and v in desired), key=int)
-
-        result.update(
-            created=to_create,
-            edited=[v for v in to_create if desired[v]] + to_edit,
-            deleted=to_delete,
-            unmanaged_vlans=unmanaged,
+        res = QNAPRESTVLANManager(transport).apply_port_membership(
+            p["vlans"],
+            ports,
+            purge_vlans=p["purge_vlans"],
+            mgmt_vlan=p["mgmt_vlan"],
+            protect_ports=[str(x) for x in p["protect_ports"]],
+            save=p["save"],
+            check_mode=module.check_mode,
         )
-        if not (to_create or to_delete or to_edit):
-            module.exit_json(**result)
-
-        result["changed"] = True
-        result["diff"] = dict(before=_render(current), after=_render(desired))
-        if module.check_mode:
-            module.exit_json(**result)
-
-        def pause():
-            if p["delay"]:
-                time.sleep(p["delay"])
-
-        def entry(vid):
-            members = sorted(desired[vid].items(), key=lambda kv: _port_key(kv[0]))
-            return {"key": vid, "val": [{"Port": port, "Tagged": tagged} for port, tagged in members]}
-
-        for vid in to_create:
-            client.post("vlan", {"data": [{"key": vid, "val": []}]})
-            pause()
-        for vid in [v for v in to_create if desired[v]] + to_edit:
-            client.put("vlan", {"data": [entry(vid)]})
-            pause()
-        if to_delete:
-            client.delete("vlan", {"idx": to_delete})
-            pause()
-
-        readback = _read_table(client)
-        if readback != desired:
-            result["diff"] = dict(before=_render(desired), after=_render(readback))
-            module.fail_json(msg="switch did not apply the VLAN table as written (diff: wanted -> read back)", **result)
-
-        if p["save"]:
-            pause()
-            client.put("system/save", {})
-            result["saved"] = True
-    except (QssError, requests.RequestException) as e:
-        module.fail_json(msg=str(e), **result)
+    except SwitchError as e:
+        module.fail_json(msg=str(e))
     finally:
-        client.logout()
-
+        transport.disconnect()
+    result = dict(
+        changed=res.changed,
+        created=res.created,
+        edited=res.edited,
+        deleted=res.deleted,
+        unmanaged_vlans=res.unmanaged_vlans,
+    )
+    if res.changed:
+        result["diff"] = dict(before=res.diff_before, after=res.diff_after)
+    if res.saved:
+        result["saved"] = True
     module.exit_json(**result)
 
 

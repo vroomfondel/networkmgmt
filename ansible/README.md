@@ -21,7 +21,7 @@ ansible/                 collection root (galaxy.yml)
   meta/runtime.yml
   requirements.txt       pip packages the modules need on the controller
   plugins/modules/       the modules
-  plugins/module_utils/  shared clients (netgear_snmp, netgear_web, qnap_qss)
+  plugins/module_utils/  connection arguments and the networkmgmt import check
   examples/
     inventory.yml
     netgear_switches.yml
@@ -36,11 +36,11 @@ Install the dependencies of the families you use into the Python environment tha
 | Family       | pip packages                  |
 |--------------|-------------------------------|
 | Netgear Plus | `netgear-tool`                |
-| Netgear Pro  | `pysnmp>=7`, `requests`       |
-| QNAP QSW     | `requests`                    |
+| Netgear Pro  | `networkmgmt[snmp]>=0.0.5`    |
+| QNAP QSW     | `networkmgmt>=0.0.5`          |
 | FRITZ!Box    | `fritzconnection`, `requests` |
 
-`requests` is needed by the Pro family only for static routes (`netgear_pro_routing`).
+The Netgear Pro and QNAP modules are thin wrappers around the [networkmgmt](https://pypi.org/project/networkmgmt/) library (`networkmgmt.switchctrl.vendors.netgear.declarative`, `NetgearRoutingManager.reconcile`, `QNAPRESTVLANManager.apply_port_membership`); without it they fail with a message naming the missing package.
 
 ```bash
 python -m venv .venv && . .venv/bin/activate

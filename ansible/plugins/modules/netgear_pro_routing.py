@@ -11,8 +11,7 @@ description:
   - The interface carrying C(host) is protected; changing or removing it would cut the management session.
   - Writes only the running config. Playbooks persist it with a C(netgear_pro_save) handler.
 requirements:
-  - pysnmp >= 7
-  - requests (static routes only)
+  - networkmgmt[snmp] >= 0.0.5
 options:
   host:
     description: Switch IP or hostname. Its routing interface is never changed.
@@ -121,247 +120,33 @@ web_sessions:
   returned: when the module had to wait
 """
 
-import asyncio
-import ipaddress
-import re
-import socket
-import time
+from dataclasses import asdict
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible_collections.vroomfondel.networkmgmt.plugins.module_utils.netgear_snmp import (
+from ansible_collections.vroomfondel.networkmgmt.plugins.module_utils.networkmgmt_common import (
     CONNECTION_ARGS,
     CONNECTION_CONSTRAINTS,
-    HAS_PYSNMP,
-    HTTP_MAX_SESSIONS,
-    HTTP_SOFT_TIMEOUT,
-    IP_IF_ADDRESS,
-    IP_IF_MTU,
-    IP_IF_NETMASK,
-    IP_IF_ROUTING,
-    IP_VLAN_IFINDEX,
-    IP_VLAN_STATUS,
-    ROUTING_MODE,
-    SnmpError,
-    SnmpSession,
-    integer,
-    prefix_to_mask,
-    read_routing,
-    read_web_sessions,
-    unsigned,
+    check_requirements,
+    netgear_backend,
 )
-from ansible_collections.vroomfondel.networkmgmt.plugins.module_utils.netgear_web import HAS_REQUESTS, NetgearWeb, WebError
 
 try:
-    from pysnmp.hlapi.v3arch.asyncio import IpAddress
-
-    HAS_IPADDRESS = True
+    from networkmgmt.switchctrl.exceptions import SwitchError
+    from networkmgmt.switchctrl.vendors.netgear.routing import NetgearRoutingManager, RoutingReconcileError
+    from networkmgmt.switchctrl.vendors.netgear.web import NetgearWeb
 except ImportError:
-    HAS_IPADDRESS = False
-
-CREATE_AND_GO, DESTROY = 4, 6
-ENABLE, DISABLE = 1, 2
-DESCRIPTION_RE = re.compile(r"^[A-Za-z0-9_-]{0,31}$")
+    pass
 
 
-class Fail(Exception):
-    def __init__(self, msg, **result):
-        super().__init__(msg)
-        self.result = result
-
-
-def _normalize(params):
-    interfaces = {}
-    for vid, cfg in (params["interfaces"] or {}).items():
-        cfg = cfg or {}
-        unknown = set(cfg) - {"address", "routing", "mtu"}
-        if unknown:
-            raise Fail("interface %s: unknown keys %s" % (vid, sorted(unknown)))
-        try:
-            iface = ipaddress.IPv4Interface(cfg["address"])
-        except (KeyError, ValueError) as e:
-            raise Fail("interface %s: address must be a.b.c.d/len (%s)" % (vid, e))
-        interfaces[int(vid)] = dict(address=str(iface), routing=bool(cfg.get("routing", True)), mtu=int(cfg.get("mtu", 1500)))
-    routes = {}
-    for r in params["static_routes"] or []:
-        unknown = set(r) - {"dest", "next_hop", "preference", "description"}
-        if unknown:
-            raise Fail("static route %s: unknown keys %s" % (r, sorted(unknown)))
-        try:
-            net = ipaddress.IPv4Network(r["dest"])
-            nh = ipaddress.IPv4Address(r["next_hop"])
-        except (KeyError, ValueError) as e:
-            raise Fail("static route %s: %s" % (r, e))
-        pref, desc = int(r.get("preference", 1)), str(r.get("description", ""))
-        if not 1 <= pref <= 255 or not DESCRIPTION_RE.match(desc):
-            raise Fail("static route %s: preference must be 1-255, description up to 31 of [A-Za-z0-9_-]" % r)
-        routes[(str(net), str(nh))] = dict(preference=pref, description=desc)
-    return interfaces, routes
-
-
-def _render(state):
-    lines = ["routing %s" % ("enabled" if state["enabled"] else "disabled")]
-    for vid in sorted(state["interfaces"]):
-        i = state["interfaces"][vid]
-        lines.append("vlan %4d  %-18s routing %-3s mtu %d" % (vid, i["address"] or "-", "on" if i["routing"] else "off", i["mtu"]))
-    for (dest, nh), r in sorted(state["routes"].items()):
-        lines.append("route %-18s via %-15s preference %d %s" % (dest, nh, r["preference"], r["description"]))
-    return "\n".join(lines) + "\n"
-
-
-def _state(raw, web_routes):
-    return dict(
-        enabled=raw["enabled"],
-        interfaces={vid: dict(address=i["address"], routing=i["routing"], mtu=i["mtu"]) for vid, i in raw["interfaces"].items()},
-        routes={(r["dest"], r["next_hop"]): dict(preference=r["preference"], description=r["description"]) for r in web_routes},
-    )
-
-
-async def _wait_web_slot(s, wait, result):
-    deadline = time.monotonic() + wait
-    waited = False
-    while True:
-        limit = int(await s.get(HTTP_MAX_SESSIONS))
-        sessions = await read_web_sessions(s)
-        if len(sessions) < limit:
-            return
-        if waited is False:
-            result["web_sessions"] = sessions
-        waited = True
-        if time.monotonic() + 10 > deadline:
-            held = ", ".join("%s from %s (%s)" % (x["user"], x["address"], x["type"]) for x in sessions)
-            raise Fail("no free web session slot after %ss, %d of %d taken: %s" % (wait, len(sessions), limit, held), **result)
-        await asyncio.sleep(10)
-
-
-async def _run(params, check_mode):
-    s = SnmpSession(params)
-    web = None
-    result = dict(changed=False)
-    try:
-        await s.open()
-        interfaces, routes = _normalize(params)
-        want_timeout = params["web_soft_timeout"]
-        timeout_diff = ""
-        if want_timeout is not None:
-            if not 1 <= want_timeout <= 60:
-                raise Fail("web_soft_timeout must be 1-60 minutes")
-            have_timeout = int(await s.get(HTTP_SOFT_TIMEOUT))
-            result["web_soft_timeout"] = have_timeout
-            if have_timeout != want_timeout:
-                result["changed"] = True
-                timeout_diff = ("web soft timeout %d min\n" % have_timeout, "web soft timeout %d min\n" % want_timeout)
-                if not check_mode:
-                    await s.set((HTTP_SOFT_TIMEOUT, integer(want_timeout)))
-                    result["web_soft_timeout"] = int(await s.get(HTTP_SOFT_TIMEOUT))
-                    if result["web_soft_timeout"] != want_timeout:
-                        raise Fail("switch did not apply web_soft_timeout (read back %d)" % result["web_soft_timeout"], **result)
-        if routes or params["purge_static_routes"]:
-            if not params["password"]:
-                raise Fail("static routes need the web UI password (password)")
-            await _wait_web_slot(s, params["web_wait"], result)
-            web = NetgearWeb(params["host"], params["password"])
-            web.login()
-        raw = await read_routing(s)
-        current = _state(raw, web.read_static_routes() if web else [])
-        if web:
-            result["static_routes"] = [dict(dest=d, next_hop=n, **r) for (d, n), r in sorted(current["routes"].items())]
-
-        want = dict(enabled=params["enabled"], interfaces=dict(current["interfaces"]), routes=dict(current["routes"]))
-        want["interfaces"].update(interfaces)
-        if params["purge_interfaces"]:
-            want["interfaces"] = {v: i for v, i in want["interfaces"].items() if v in interfaces}
-        want["routes"].update(routes)
-        if params["purge_static_routes"]:
-            want["routes"] = {k: m for k, m in want["routes"].items() if k in routes}
-
-        mgmt_ip = socket.gethostbyname(params["host"])
-        for vid, i in current["interfaces"].items():
-            if i["address"] and i["address"].split("/")[0] == mgmt_ip and want["interfaces"].get(vid) != i:
-                raise Fail("refusing to change VLAN %d routing interface %s, it carries the management address" % (vid, i["address"]))
-        if not want["enabled"] and current["enabled"]:
-            raise Fail("refusing to disable routing globally from a remote session")
-
-        cur_if, want_if = current["interfaces"], want["interfaces"]
-        if_create = sorted(v for v in want_if if v not in cur_if)
-        if_delete = sorted(v for v in cur_if if v not in want_if)
-        if_edit = sorted(v for v in want_if if v in cur_if and want_if[v] != cur_if[v])
-        rt_add = sorted(k for k in want["routes"] if current["routes"].get(k) != want["routes"][k])
-        rt_delete = sorted(k for k in current["routes"] if current["routes"][k] != want["routes"].get(k))
-
-        result.update(
-            routing_enabled=want["enabled"],
-            interfaces_created=if_create,
-            interfaces_deleted=if_delete,
-            interfaces_edited=if_edit,
-            routes_added=["%s via %s" % k for k in rt_add],
-            routes_deleted=["%s via %s" % k for k in rt_delete],
-        )
-        if not (if_create or if_delete or if_edit or rt_add or rt_delete or want["enabled"] != current["enabled"]):
-            if timeout_diff:
-                result["diff"] = dict(before=timeout_diff[0], after=timeout_diff[1])
-            return result
-
-        result["changed"] = True
-        pre = timeout_diff or ("", "")
-        result["diff"] = dict(before=pre[0] + _render(current), after=pre[1] + _render(want))
-        if check_mode:
-            return result
-
-        if want["enabled"] and not current["enabled"]:
-            await s.set((ROUTING_MODE, integer(ENABLE)))
-
-        # routes before interfaces, interfaces before creates: a route must not outlive its interface, an address may move VLANs
-        for dest, nh in rt_delete:
-            web.delete_static_route(dest, nh)
-        for vid in if_delete:
-            await s.set(("%s.%d" % (IP_VLAN_STATUS, vid), integer(DESTROY)))
-
-        for vid in if_create:
-            await s.set(("%s.%d" % (IP_VLAN_STATUS, vid), integer(CREATE_AND_GO)))
-        ifindex = {vid: i["ifindex"] for vid, i in raw["interfaces"].items()}
-        deadline = time.monotonic() + params["settle_wait"]
-        while if_create:
-            found = {int(k): int(v) for k, v in (await s.walk(IP_VLAN_IFINDEX)).items()}
-            if all(v in found for v in if_create):
-                ifindex.update(found)
-                break
-            if time.monotonic() > deadline:
-                raise Fail("VLAN routing interfaces %s did not appear" % [v for v in if_create if v not in found], **result)
-            await asyncio.sleep(1)
-
-        # edits before creates: an address may move from an existing interface to a new one
-        for vid in if_edit + if_create:
-            idx, w, c = ifindex[vid], want_if[vid], cur_if.get(vid, {})
-            if w["address"] != c.get("address"):
-                iface = ipaddress.IPv4Interface(w["address"])
-                await s.set(
-                    ("%s.%d" % (IP_IF_ADDRESS, idx), IpAddress(str(iface.ip))),
-                    ("%s.%d" % (IP_IF_NETMASK, idx), IpAddress(prefix_to_mask(iface.network.prefixlen))),
-                )
-            if w["routing"] != c.get("routing"):
-                await s.set(("%s.%d" % (IP_IF_ROUTING, idx), integer(ENABLE if w["routing"] else DISABLE)))
-            if w["mtu"] != c.get("mtu"):
-                await s.set(("%s.%d" % (IP_IF_MTU, idx), unsigned(w["mtu"])))
-
-        for dest, nh in rt_add:
-            web.add_static_route(dest, nh, **want["routes"][(dest, nh)])
-
-        deadline = time.monotonic() + params["settle_wait"]
-        while True:
-            got = _state(await read_routing(s), web.read_static_routes() if web else [])
-            if got == want:
-                break
-            if time.monotonic() > deadline:
-                result["diff"] = dict(before=_render(want), after=_render(got))
-                raise Fail("switch did not apply the routing config within %ss (diff: wanted -> read back)" % params["settle_wait"], **result)
-            await asyncio.sleep(1)
-        return result
-    except (SnmpError, WebError) as e:
-        raise Fail(str(e), **result)
-    finally:
-        s.close()
-        if web:
-            web.close()
+def _result(res):
+    out = asdict(res)
+    before, after = out.pop("before"), out.pop("after")
+    for key in ("static_routes", "web_soft_timeout", "web_sessions"):
+        if out[key] is None:
+            del out[key]
+    if before or after:
+        out["diff"] = dict(before=before, after=after)
+    return out
 
 
 def main():
@@ -381,15 +166,33 @@ def main():
         supports_check_mode=True,
         **CONNECTION_CONSTRAINTS,
     )
-    if not HAS_PYSNMP or not HAS_IPADDRESS:
-        module.fail_json(msg="pysnmp >= 7 is required on the controller")
-    if not HAS_REQUESTS and (module.params["static_routes"] or module.params["purge_static_routes"]):
-        module.fail_json(msg="requests is required on the controller for static routes")
+    check_requirements(module)
+    p = module.params
+    if (p["static_routes"] or p["purge_static_routes"]) and not p["password"]:
+        module.fail_json(msg="static routes need the web UI password (password)")
+    backend = netgear_backend(p, settle_timeout=p["settle_wait"])
+    manager = NetgearRoutingManager(
+        backend,
+        web_factory=(lambda: NetgearWeb(p["host"], p["password"])) if p["password"] else None,
+        web_wait=p["web_wait"],
+    )
     try:
-        result = asyncio.run(_run(module.params, module.check_mode))
-    except Fail as e:
-        module.fail_json(msg=str(e), **e.result)
-    module.exit_json(**result)
+        res = manager.reconcile(
+            enabled=p["enabled"],
+            interfaces={int(k): v for k, v in p["interfaces"].items()},
+            static_routes=p["static_routes"],
+            purge_interfaces=p["purge_interfaces"],
+            purge_static_routes=p["purge_static_routes"],
+            web_soft_timeout=p["web_soft_timeout"],
+            dry_run=module.check_mode,
+        )
+    except RoutingReconcileError as e:
+        module.fail_json(msg=str(e), **_result(e.result))
+    except SwitchError as e:
+        module.fail_json(msg=str(e))
+    finally:
+        backend.session.close()
+    module.exit_json(**_result(res))
 
 
 if __name__ == "__main__":
