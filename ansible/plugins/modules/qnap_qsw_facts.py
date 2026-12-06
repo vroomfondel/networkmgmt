@@ -57,7 +57,7 @@ EXAMPLES = r"""
 import time
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible.module_utils.qnap_qss import HAS_REQUESTS, QssClient, QssError
+from ansible_collections.vroomfondel.networkmgmt.plugins.module_utils.qnap_qss import HAS_REQUESTS, QssClient, QssError
 
 if HAS_REQUESTS:
     import requests

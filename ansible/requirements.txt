@@ -1,0 +1,7 @@
+# Netgear Smart Managed Pro, QNAP QSW, FRITZ!Box web UI
+requests
+pysnmp>=7
+# Netgear Smart Managed Plus
+netgear-tool
+# FRITZ!Box TR-064 (fritzbox_facts, fritzbox_routes)
+fritzconnection

@@ -1,24 +1,27 @@
-# Ansible modules for managed switches
+# Ansible collection `vroomfondel.networkmgmt`
 
-Stand-alone Ansible modules (no collection packaging) for three families of managed switches. They were developed against real hardware and run in production playbooks; the declarative modules (`*_vlan`, `netgear_pro_routing`, `netgear_pro_mgmt`) read the current state, compute a diff, write only what differs, and read the result back.
+Ansible modules for three families of managed switches and for AVM FRITZ!Boxes, packaged as the collection `vroomfondel.networkmgmt`. They were developed against real hardware and run in production playbooks; the declarative modules (`*_vlan`, `netgear_pro_routing`, `netgear_pro_mgmt`) read the current state, compute a diff, write only what differs, and read the result back.
 
-| Family                               | Models tested                           | Transport                                          | Modules                                                                                                |
-|--------------------------------------|-----------------------------------------|----------------------------------------------------|--------------------------------------------------------------------------------------------------------|
-| Netgear Smart Managed Plus           | GS305E (GS108E and similar Plus models) | Web UI scraping via the `netgear-tool` SDK         | `netgear_plus_facts`, `netgear_plus_vlan`                                                              |
-| Netgear Smart Managed Pro (FASTPATH) | S3300 stack (28X/52X), GS108T v2        | SNMPv3 via `pysnmp`; web UI for static routes only | `netgear_pro_facts`, `netgear_pro_vlan`, `netgear_pro_routing`, `netgear_pro_mgmt`, `netgear_pro_save` |
-| QNAP QSW (QSS firmware)              | QSW-M408 series                         | Private REST API `/api/v1` via `requests`          | `qnap_qsw_facts`, `qnap_qsw_vlan`                                                                      |
+| Family                               | Models tested                           | Transport                                           | Modules                                                                                                |
+|--------------------------------------|-----------------------------------------|-----------------------------------------------------|--------------------------------------------------------------------------------------------------------|
+| Netgear Smart Managed Plus           | GS305E (GS108E and similar Plus models) | Web UI scraping via the `netgear-tool` SDK          | `netgear_plus_facts`, `netgear_plus_vlan`                                                              |
+| Netgear Smart Managed Pro (FASTPATH) | S3300 stack (28X/52X), GS108T v2        | SNMPv3 via `pysnmp`; web UI for static routes only  | `netgear_pro_facts`, `netgear_pro_vlan`, `netgear_pro_routing`, `netgear_pro_mgmt`, `netgear_pro_save` |
+| QNAP QSW (QSS firmware)              | QSW-M408 series                         | Private REST API `/api/v1` via `requests`           | `qnap_qsw_facts`, `qnap_qsw_vlan`                                                                      |
+| AVM FRITZ!Box                        | 7590, 6591 Cable, 7530 AX, 7510         | TR-064 via `fritzconnection`; web UI via `requests` | `fritzbox_facts`, `fritzbox_routes`, `fritzbox_static_leases`                                          |
 
-All modules run on the controller, not on the switch: the switches have no Python and no SSH. Use `connection: local` and set `ansible_python_interpreter: "{{ ansible_playbook_python }}"` so the modules see the pip packages installed next to Ansible.
+All modules run on the controller, not on the device: the switches and boxes have no Python and no SSH. Use `connection: local` and set `ansible_python_interpreter: "{{ ansible_playbook_python }}"` so the modules see the pip packages installed next to Ansible.
 
 Example material lives in `examples/` (inventory, playbooks, `host_vars`). All addresses are documentation addresses (RFC 5737) and all names are placeholders.
 
 ## Layout
 
 ```
-ansible/
-  ansible.cfg            library/module_utils paths relative to this directory
-  library/               the modules
-  module_utils/          shared clients (netgear_snmp, netgear_web, qnap_qss)
+ansible/                 collection root (galaxy.yml)
+  galaxy.yml
+  meta/runtime.yml
+  requirements.txt       pip packages the modules need on the controller
+  plugins/modules/       the modules
+  plugins/module_utils/  shared clients (netgear_snmp, netgear_web, qnap_qss)
   examples/
     inventory.yml
     netgear_switches.yml
@@ -28,41 +31,47 @@ ansible/
 
 ## Installation
 
-Install the dependencies of the families you use into the Python environment that runs `ansible-playbook`.
+Install the dependencies of the families you use into the Python environment that runs `ansible-playbook`; `ansible-galaxy` does not install them.
 
-| Family       | pip packages            |
-|--------------|-------------------------|
-| Netgear Plus | `netgear-tool`          |
-| Netgear Pro  | `pysnmp>=7`, `requests` |
-| QNAP QSW     | `requests`              |
+| Family       | pip packages                  |
+|--------------|-------------------------------|
+| Netgear Plus | `netgear-tool`                |
+| Netgear Pro  | `pysnmp>=7`, `requests`       |
+| QNAP QSW     | `requests`                    |
+| FRITZ!Box    | `fritzconnection`, `requests` |
 
 `requests` is needed by the Pro family only for static routes (`netgear_pro_routing`).
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
-pip install ansible netgear-tool 'pysnmp>=7' requests
+pip install ansible -r ansible/requirements.txt
 ```
 
-Point Ansible at the modules, either with the `ansible.cfg` in this directory (run Ansible from here)
+Install the collection straight from Git; pin a commit or tag in `version`:
 
-```ini
-[defaults]
-library = ./library
-module_utils = ./module_utils
+```yaml
+# requirements.yml
+collections:
+  - name: git+https://github.com/vroomfondel/networkmgmt.git#/ansible
+    type: git
+    version: main
 ```
-
-or with environment variables, which also work from any other directory:
 
 ```bash
-export ANSIBLE_LIBRARY=/path/to/networkmgmt/ansible/library
-export ANSIBLE_MODULE_UTILS=/path/to/networkmgmt/ansible/module_utils
+ansible-galaxy collection install -r requirements.yml
 ```
 
-Both are required. `module_utils` is not searched next to `library`; without it the modules fail with `Cannot resolve ...` (for example `ansible.module_utils.netgear_snmp`). This bites ad-hoc calls most often:
+For development against a checkout, link it into a collections path instead, so edits take effect without reinstalling. A `collections/` directory next to the playbook is searched automatically:
 
 ```bash
-export ANSIBLE_LIBRARY=$PWD/library ANSIBLE_MODULE_UTILS=$PWD/module_utils
-ansible s3300-stack -i examples/inventory.yml -c local -m netgear_pro_save \
+mkdir -p collections/ansible_collections/vroomfondel
+ln -s /path/to/networkmgmt/ansible collections/ansible_collections/vroomfondel/networkmgmt
+```
+
+Call the modules by their fully qualified name, for example `vroomfondel.networkmgmt.netgear_pro_vlan`. Ad-hoc:
+
+```bash
+ansible s3300-stack -i examples/inventory.yml -c local -m vroomfondel.networkmgmt.netgear_pro_save \
   -a 'host=192.0.2.38 snmp_user=snmpadmin auth_key=... priv_key=...' \
   -e ansible_python_interpreter=$(which python)
 ```
@@ -106,19 +115,19 @@ Take secrets from the environment, a lookup plugin or Ansible Vault; the example
 
 Desired state, in `host_vars/<switch>.yml`:
 
-| Variable                  | Family | Shape                                                                                           |
-|---------------------------|--------|-------------------------------------------------------------------------------------------------|
-| `netgear_vlans`           | Plus   | List of VLAN IDs                                                                                |
-| `netgear_ports`           | Plus   | `<port number>: {untagged: <vid>, tagged: [<vid>...], pvid: <vid>}`                             |
-| `netgear_pro_vlans`       | Pro    | `<vid>: "<name>"`                                                                               |
-| `netgear_pro_ports`       | Pro    | `"<ifName>": {pvid: <vid>, untagged: [<vid>...], tagged: [<vid>...]}`, e.g. `"2/g6"`, `"g3"`    |
-| `netgear_pro_purge_vlans` | Pro    | `true` deletes VLANs not listed in `netgear_pro_vlans` (see quirks)                             |
-| `netgear_pro_mgmt`        | Pro    | `{address: a.b.c.d/len, gateway: a.b.c.d}`                                                      |
-| `netgear_pro_routing`     | Pro    | `{enabled, interfaces: {<vid>: {address, routing, mtu}}, static_routes: [...], purge_*, web_*}` |
-| `netgear_pro_stack_links` | Pro    | `"<ifName>": "<peer ifName>"`, checked only, never written                                      |
-| `qnap_qsw_vlans`          | QNAP   | List of VLAN IDs                                                                                |
-| `qnap_qsw_ports`          | QNAP   | `"<port>": {untagged: <vid>, tagged: [<vid>...]}`                                               |
-| `qnap_qsw_protect_ports`  | QNAP   | List of ports whose management-VLAN membership must not change                                  |
+| Variable                  | Family | Shape                                                                                                                                                                                   |
+|---------------------------|--------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `netgear_vlans`           | Plus   | List of VLAN IDs                                                                                                                                                                        |
+| `netgear_ports`           | Plus   | `<port number>: {untagged: <vid>, tagged: [<vid>...], pvid: <vid>}`                                                                                                                     |
+| `netgear_pro_vlans`       | Pro    | `<vid>: "<name>"`                                                                                                                                                                       |
+| `netgear_pro_ports`       | Pro    | `"<ifName>": {pvid: <vid>, untagged: [<vid>...], tagged: [<vid>...], patchpanel: "<label>", device: "<name>"}` or `description` instead of `patchpanel`/`device`, e.g. `"2/g6"`, `"g3"` |
+| `netgear_pro_purge_vlans` | Pro    | `true` deletes VLANs not listed in `netgear_pro_vlans` (see quirks)                                                                                                                     |
+| `netgear_pro_mgmt`        | Pro    | `{address: a.b.c.d/len, gateway: a.b.c.d}`                                                                                                                                              |
+| `netgear_pro_routing`     | Pro    | `{enabled, interfaces: {<vid>: {address, routing, mtu}}, static_routes: [...], purge_*, web_*}`                                                                                         |
+| `netgear_pro_stack_links` | Pro    | `"<ifName>": "<peer ifName>"`, checked only, never written                                                                                                                              |
+| `qnap_qsw_vlans`          | QNAP   | List of VLAN IDs                                                                                                                                                                        |
+| `qnap_qsw_ports`          | QNAP   | `"<port>": {untagged: <vid>, tagged: [<vid>...]}`                                                                                                                                       |
+| `qnap_qsw_protect_ports`  | QNAP   | List of ports whose management-VLAN membership must not change                                                                                                                          |
 
 Plus ports are numbers (`1`..`5`); Pro ports are keyed by `ifName` (`1/g1`, `2/xg27` on a stack, `g1` on a standalone switch); QNAP ports are the strings the switch reports (`"3"`). The `*_facts` modules show the exact names.
 
@@ -189,7 +198,7 @@ Returns `changed` and, with `--diff`, before/after renderings. Check mode comput
 
 ### netgear_pro_facts
 
-Walks IF-MIB, Q-BRIDGE-MIB, LLDP-MIB, ENTITY-MIB and the Netgear routing/stack MIBs into the fact `netgear_pro`: `sysname`, `sysdescr`, `units` (name, model, firmware), `vlans` (id to name), `ports` keyed by ifName (alias, admin/link state, speed, pvid, untagged, tagged, LAG, LLDP neighbours), `routing` (global mode, VLAN routing interfaces, route table) and `stack_ports` (configured/running mode, link, speed, error count; empty on standalone switches). There are no unit serials: firmware 6.6.4.28 reports the management unit's serial for every member.
+Walks IF-MIB, Q-BRIDGE-MIB, LLDP-MIB, ENTITY-MIB and the Netgear routing/stack MIBs into the fact `netgear_pro`: `sysname`, `sysdescr`, `units` (name, model, firmware), `vlans` (id to name), `ports` keyed by ifName (alias, the port description decoded as UTF-8, admin/link state, speed, pvid, untagged, tagged, LAG, LLDP neighbours), `routing` (global mode, VLAN routing interfaces, route table) and `stack_ports` (configured/running mode, link, speed, error count; empty on standalone switches). There are no unit serials: firmware 6.6.4.28 reports the management unit's serial for every member.
 
 SNMP connection parameters, shared by all Pro modules:
 
@@ -220,15 +229,15 @@ Check mode: read-only, behaves normally.
 
 ### netgear_pro_vlan
 
-Reconciles VLANs, names, per-port membership and PVIDs through Q-BRIDGE-MIB. Also takes the SNMP connection parameters above.
+Reconciles VLANs, names, per-port membership and PVIDs through Q-BRIDGE-MIB, and port descriptions through IF-MIB `ifAlias`. Also takes the SNMP connection parameters above.
 
-| Parameter     | Type  | Default  | Meaning                                                                     |
-|---------------|-------|----------|-----------------------------------------------------------------------------|
-| `vlans`       | dict  | required | VLAN ID to name; every listed VLAN must exist with that name                |
-| `ports`       | dict  | `{}`     | ifName to `{pvid, untagged, tagged}`; `untagged` and `tagged` are lists     |
-| `purge_vlans` | bool  | `false`  | Delete VLANs not in `vlans` (VLAN 1 is never deleted)                       |
-| `save`        | bool  | `false`  | Persist after a change; playbooks should use the `netgear_pro_save` handler |
-| `settle_wait` | float | `30`     | Seconds to poll until the read-back matches                                 |
+| Parameter     | Type  | Default  | Meaning                                                                                                             |
+|---------------|-------|----------|---------------------------------------------------------------------------------------------------------------------|
+| `vlans`       | dict  | required | VLAN ID to name; every listed VLAN must exist with that name                                                        |
+| `ports`       | dict  | `{}`     | ifName to `{pvid, untagged, tagged, description}` or `{..., patchpanel, device}`; `untagged` and `tagged` are lists |
+| `purge_vlans` | bool  | `false`  | Delete VLANs not in `vlans` (VLAN 1 is never deleted)                                                               |
+| `save`        | bool  | `false`  | Persist after a change; playbooks should use the `netgear_pro_save` handler                                         |
+| `settle_wait` | float | `30`     | Seconds to poll until the read-back matches                                                                         |
 
 ```yaml
 - netgear_pro_vlan:
@@ -238,12 +247,12 @@ Reconciles VLANs, names, per-port membership and PVIDs through Q-BRIDGE-MIB. Als
     priv_key: "{{ netgear_snmp_priv_key }}"
     vlans: {1: Default, 101: servers}
     ports:
-      "1/g22": {pvid: 101, untagged: [101]}
+      "1/g22": {pvid: 101, untagged: [101], patchpanel: "A12", device: "server1"}
       "2/xg27": {pvid: 1, untagged: [1], tagged: [101]}
   notify: Save Netgear Pro config
 ```
 
-Every declared port must be a bridge port (stack links are not) in switchport mode `general`. `pvid` is independent of `untagged` and left as is when omitted. Check mode reports the diff without writing.
+Every declared port must be a bridge port (stack links are not) in switchport mode `general`. `pvid` is independent of `untagged` and left as is when omitted. `description` sets the port description (`ifAlias`, at most 64 bytes); without it, `patchpanel` and `device` are joined as `"<patchpanel> <device>"`, and giving both forms is an error. A port without any of the three keeps its description, `description: ""` clears it. The result lists changed ones under `descriptions`, the diff as `ALIAS <ifName> '<text>'` lines. Tested on an S3300 stack and a GS108T v2. Check mode reports the diff without writing.
 
 ### netgear_pro_routing
 
@@ -378,6 +387,47 @@ Declarative per-port VLAN membership. A declared port is owned completely: membe
 
 Returns `changed`, a before/after `diff`, and `saved`. Check mode reports the diff without writing.
 
+### fritzbox_facts
+
+Reads device, WAN, LAN, port forwardings, static routes, WLAN, hosts, static DHCP leases, DynDNS and telephony into the fact `fritzbox`, over TR-064 and, for static leases and the number-to-device mapping, the web UI. Secrets (passwords, WLAN keys, SIP registrars and user names) are never returned. A subset the box cannot deliver (a repeater has no WAN service) lands in `fritzbox.unavailable` instead of failing the task.
+
+| Parameter       | Type  | Default  | Meaning                                                                                                           |
+|-----------------|-------|----------|-------------------------------------------------------------------------------------------------------------------|
+| `host`          | str   | required | FRITZ!Box IP or hostname                                                                                          |
+| `user`          | str   | required | FRITZ!Box user; on a repeater without user accounts an empty value (`user =` in an ini, not `""`)                 |
+| `password`      | str   | required | Password of that user                                                                                             |
+| `gather_subset` | list  | all      | Any of `device`, `wan`, `lan`, `port_mappings`, `routes`, `wlan`, `hosts`, `static_leases`, `dyndns`, `telephony` |
+| `timeout`       | float | `15`     | Per-request timeout in seconds                                                                                    |
+
+### fritzbox_routes
+
+Reconciles static IPv4 routes through TR-064 `Layer3Forwarding:1`. The user needs the right "FRITZ!Box Einstellungen".
+
+```yaml
+- vroomfondel.networkmgmt.fritzbox_routes:
+    host: 192.168.178.1
+    user: "{{ fritzbox_user }}"
+    password: "{{ fritzbox_password }}"
+    routes:
+      - {dest: 192.168.50.0/24, gateway: 192.168.178.2}
+```
+
+### fritzbox_static_leases
+
+Reconciles "always assign this device the same IPv4 address" and device names through the web UI (TR-064 has no action for it). Entries are matched by MAC: `{mac, ip, name, state}`. Without `ip` an entry only names a device the box already knows; `state: absent` deletes the device with all its settings. Unknown MACs are created unless `create_missing: false`. `purge` drops leases not in the list (`purge_mode: disable` or `delete`), `cleanup_unused` first runs the web UI's "remove unused connections". Writes are read back.
+
+```yaml
+- vroomfondel.networkmgmt.fritzbox_static_leases:
+    host: 192.168.178.1
+    user: "{{ fritzbox_user }}"
+    password: "{{ fritzbox_password }}"
+    leases:
+      - {mac: 02:00:00:00:00:10, ip: 192.168.178.20, name: printer}
+      - {mac: 02:00:00:00:00:13, name: server1-br0}
+```
+
+A FRITZ!Box in IP client mode (for example a 7510 behind another box) rejects every rename with `bad value`; manage those devices on the box that runs DHCP.
+
 ## Hardware quirks
 
 ### Netgear Smart Managed Plus
@@ -409,4 +459,4 @@ Returns `changed`, a before/after `diff`, and `saved`. Check mode reports the di
 
 ## Relation to `networkmgmt.switchctrl`
 
-The Python library `networkmgmt.switchctrl` in this project encodes the same hardware findings for scripts and services; these modules expose them to playbooks. Use the library when you need the switches from Python, the modules when you want declarative, idempotent runs with check mode and diff.
+The Python library `networkmgmt.switchctrl` in this project encodes the same hardware findings for scripts and services; these modules expose them to playbooks. The FRITZ!Box modules have no counterpart in the library. Use the library when you need the switches from Python, the modules when you want declarative, idempotent runs with check mode and diff.

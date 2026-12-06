@@ -1,0 +1,17 @@
+namespace: vroomfondel
+name: networkmgmt
+version: 0.1.0
+readme: README.md
+authors:
+  - Henning Thieß
+description: Declarative modules for Netgear Smart Managed Plus/Pro and QNAP QSW switches and AVM FRITZ!Boxes, run from the controller.
+license:
+  - LGPL-3.0-only
+tags: [networking, switch, netgear, qnap, fritzbox, snmp, vlan]
+dependencies: {}
+repository: https://github.com/vroomfondel/networkmgmt
+issues: https://github.com/vroomfondel/networkmgmt/issues
+build_ignore:
+  - "*.pyc"
+  - "__pycache__"
+  - ansible.cfg

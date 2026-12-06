@@ -128,7 +128,7 @@ import socket
 import time
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible.module_utils.netgear_snmp import (
+from ansible_collections.vroomfondel.networkmgmt.plugins.module_utils.netgear_snmp import (
     CONNECTION_ARGS,
     CONNECTION_CONSTRAINTS,
     HAS_PYSNMP,
@@ -149,7 +149,7 @@ from ansible.module_utils.netgear_snmp import (
     read_web_sessions,
     unsigned,
 )
-from ansible.module_utils.netgear_web import HAS_REQUESTS, NetgearWeb, WebError
+from ansible_collections.vroomfondel.networkmgmt.plugins.module_utils.netgear_web import HAS_REQUESTS, NetgearWeb, WebError
 
 try:
     from pysnmp.hlapi.v3arch.asyncio import IpAddress

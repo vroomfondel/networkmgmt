@@ -26,7 +26,7 @@ netgear_pro_routing:
   web_soft_timeout: 2
 
 netgear_pro_ports:
-  "1/g1": {pvid: 101, untagged: [101]}
+  "1/g1": {pvid: 101, untagged: [101], patchpanel: "A1", device: "server1"}
   "1/g2": {pvid: 101, untagged: [101]}
   "1/g3": {pvid: 102, untagged: [102]}
   # "1/xg25": stack link, not managed

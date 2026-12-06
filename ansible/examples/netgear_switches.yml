@@ -8,7 +8,7 @@
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
   tasks:
     - name: Gather switch facts
-      netgear_plus_facts:
+      vroomfondel.networkmgmt.netgear_plus_facts:
         host: "{{ ansible_host }}"
         password: "{{ netgear_password }}"
       tags: [netgear_facts]
@@ -19,7 +19,7 @@
       tags: [netgear_facts]
 
     - name: Reconcile VLAN membership and PVIDs
-      netgear_plus_vlan:
+      vroomfondel.networkmgmt.netgear_plus_vlan:
         host: "{{ ansible_host }}"
         password: "{{ netgear_password }}"
         vlans: "{{ netgear_vlans }}"
@@ -35,7 +35,7 @@
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
   tasks:
     - name: Gather stack facts
-      netgear_pro_facts:
+      vroomfondel.networkmgmt.netgear_pro_facts:
         host: "{{ ansible_host }}"
         snmp_user: "{{ netgear_snmp_user }}"
         auth_key: "{{ netgear_snmp_auth_key }}"
@@ -66,7 +66,7 @@
       tags: [netgear_facts, netgear_stack]
 
     - name: Management address
-      netgear_pro_mgmt:
+      vroomfondel.networkmgmt.netgear_pro_mgmt:
         host: "{{ ansible_host }}"
         snmp_user: "{{ netgear_snmp_user }}"
         auth_key: "{{ netgear_snmp_auth_key }}"
@@ -81,7 +81,7 @@
       tags: [netgear_mgmt, netgear_routing]
 
     - name: Reconcile stack VLANs, membership and PVIDs
-      netgear_pro_vlan:
+      vroomfondel.networkmgmt.netgear_pro_vlan:
         host: "{{ ansible_host }}"
         snmp_user: "{{ netgear_snmp_user }}"
         auth_key: "{{ netgear_snmp_auth_key }}"
@@ -96,7 +96,7 @@
       tags: [netgear_vlan]
 
     - name: Reconcile stack VLAN routing and static routes
-      netgear_pro_routing:
+      vroomfondel.networkmgmt.netgear_pro_routing:
         host: "{{ ansible_host }}"
         snmp_user: "{{ netgear_snmp_user }}"
         auth_key: "{{ netgear_snmp_auth_key }}"
@@ -117,7 +117,7 @@
 
   handlers:
     - name: Save Netgear Pro config
-      netgear_pro_save:
+      vroomfondel.networkmgmt.netgear_pro_save:
         host: "{{ ansible_host }}"
         snmp_user: "{{ netgear_snmp_user }}"
         auth_key: "{{ netgear_snmp_auth_key }}"

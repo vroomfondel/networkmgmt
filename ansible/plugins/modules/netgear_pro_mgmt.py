@@ -80,7 +80,7 @@ import socket
 import time
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible.module_utils.netgear_snmp import (
+from ansible_collections.vroomfondel.networkmgmt.plugins.module_utils.netgear_snmp import (
     CONNECTION_ARGS,
     CONNECTION_CONSTRAINTS,
     HAS_PYSNMP,

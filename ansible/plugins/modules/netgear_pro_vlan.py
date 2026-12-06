@@ -2,12 +2,14 @@
 
 DOCUMENTATION = r"""
 module: netgear_pro_vlan
-short_description: Reconcile 802.1Q VLANs, port membership and PVIDs on Netgear Smart Managed Pro switches via SNMP
+short_description: Reconcile 802.1Q VLANs, port membership, PVIDs and port descriptions on Netgear Smart Managed Pro switches via SNMP
 description:
   - Writes Q-BRIDGE-MIB (dot1qVlanStaticTable, dot1qPvid) into the running config; C(save) or C(netgear_pro_save) persists it.
   - Every write is a single-varbind PDU (GS108T rejects or silently drops combined ones); VLANs missing from the static table are read from dot1qVlanCurrentTable.
   - Ports are keyed by ifName (C(1/g1), C(2/xg27)). A declared port is owned completely; undeclared ports stay untouched.
   - C(untagged) is a list; FASTPATH allows several untagged VLANs per port. C(pvid) is independent and left as is when omitted.
+  - C(description) sets the port description (IF-MIB ifAlias, at most 64 bytes); omitted leaves it as is, C("") clears it.
+  - Without C(description), C(patchpanel) and C(device) build it as C("<patchpanel> <device>"); combining them with C(description) is an error.
   - Every declared port must be a bridge port (stack links are not) in switchport mode general, the only mode where Q-BRIDGE membership is free-form.
   - Order is create, widened membership, PVIDs, final membership, delete, polled readback (writes land with a delay), optional save.
 requirements:
@@ -56,7 +58,7 @@ options:
     required: true
     type: dict
   ports:
-    description: ifName to C({pvid, untagged, tagged}).
+    description: ifName to C({pvid, untagged, tagged, description}) or C({..., patchpanel, device}).
     type: dict
     default: {}
   purge_vlans:
@@ -82,7 +84,7 @@ EXAMPLES = r"""
     priv_key: "{{ netgear_snmp_priv_key }}"
     vlans: {1: Default, 101: lab}
     ports:
-      "1/g22": {pvid: 101, untagged: [101]}
+      "1/g22": {pvid: 101, untagged: [101], patchpanel: "A12", device: "server1"}
       "2/xg27": {pvid: 1, untagged: [1], tagged: [101]}
 """
 
@@ -91,7 +93,7 @@ import re
 import time
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible.module_utils.netgear_snmp import (
+from ansible_collections.vroomfondel.networkmgmt.plugins.module_utils.netgear_snmp import (
     CONNECTION_ARGS,
     CONNECTION_CONSTRAINTS,
     HAS_PYSNMP,
@@ -113,6 +115,8 @@ VLAN_EGRESS = "1.3.6.1.2.1.17.7.1.4.3.1.2"
 VLAN_UNTAGGED = "1.3.6.1.2.1.17.7.1.4.3.1.4"
 VLAN_ROWSTATUS = "1.3.6.1.2.1.17.7.1.4.3.1.5"
 PVID = "1.3.6.1.2.1.17.7.1.4.5.1.1"
+IFALIAS = "1.3.6.1.2.1.31.1.1.1.18"
+IFALIAS_MAX = 64
 SWITCHPORT_MODE = "1.3.6.1.4.1.4526.11.1.2.8.37.1.2"
 CREATE_AND_GO, DESTROY = 4, 6
 MODE_GENERAL = "3"
@@ -145,7 +149,7 @@ def _fmt_ports(ifindexes, names):
     return ",".join(out) or "-"
 
 
-def _render(state, names, pvid_ports):
+def _render(state, names, pvid_ports, alias_ports=()):
     lines = []
     for vid in sorted(state["vlans"]):
         v = state["vlans"][vid]
@@ -153,13 +157,15 @@ def _render(state, names, pvid_ports):
         lines.append("VLAN %4d %-14s tagged %s  untagged %s" % (vid, v["name"], _fmt_ports(tagged, names), _fmt_ports(v["untagged"], names)))
     pv = ["%s:%s" % (names[i], state["pvid"].get(i)) for i in sorted(pvid_ports)]
     lines.append("PVID " + " ".join(pv))
+    lines += ["ALIAS %s %r" % (names[i], state["alias"].get(i, "")) for i in sorted(alias_ports)]
     return "\n".join(lines) + "\n"
 
 
 async def _read(s):
     vlans, length = await read_vlans(s)
     pvid = {int(k): int(v) for k, v in (await s.walk(PVID)).items()}
-    return dict(vlans=vlans, pvid=pvid), length
+    alias = {int(k): v.decode("utf-8", "replace") for k, v in (await s.walk(IFALIAS, binary=True)).items()}
+    return dict(vlans=vlans, pvid=pvid, alias=alias), length
 
 
 def _normalize(params, ifindex):
@@ -167,7 +173,7 @@ def _normalize(params, ifindex):
     ports = {}
     for name, cfg in (params["ports"] or {}).items():
         cfg = cfg or {}
-        unknown = set(cfg) - {"pvid", "untagged", "tagged"}
+        unknown = set(cfg) - {"pvid", "untagged", "tagged", "description", "patchpanel", "device"}
         if unknown:
             raise Fail("port %s: unknown keys %s" % (name, sorted(unknown)))
         if name not in ifindex:
@@ -181,7 +187,17 @@ def _normalize(params, ifindex):
                 raise Fail("port %s references VLAN %d, which is not in vlans" % (name, vid))
         if untagged & tagged:
             raise Fail("port %s: VLANs %s are both tagged and untagged" % (name, sorted(untagged & tagged)))
-        ports[ifindex[name]] = dict(name=name, untagged=untagged, tagged=tagged, pvid=pvid)
+        description = cfg.get("description")
+        parts = [str(cfg[k]).strip() for k in ("patchpanel", "device") if cfg.get(k) not in (None, "")]
+        if parts and description is not None:
+            raise Fail("port %s: description and patchpanel/device are mutually exclusive" % name)
+        if parts:
+            description = " ".join(parts)
+        if description is not None:
+            description = str(description)
+            if len(description.encode("utf-8")) > IFALIAS_MAX:
+                raise Fail("port %s: description longer than %d bytes" % (name, IFALIAS_MAX))
+        ports[ifindex[name]] = dict(name=name, untagged=untagged, tagged=tagged, pvid=pvid, description=description)
     return vlans, ports
 
 
@@ -207,7 +223,11 @@ def _desired(current, vlans, ports, purge):
             want[vid]["untagged"].add(idx)
         if cfg["pvid"] is not None:
             pvid[idx] = cfg["pvid"]
-    return dict(vlans=want, pvid=pvid)
+    alias = dict(current["alias"])
+    for idx, cfg in ports.items():
+        if cfg["description"] is not None:
+            alias[idx] = cfg["description"]
+    return dict(vlans=want, pvid=pvid, alias=alias)
 
 
 async def _run(params, check_mode):
@@ -240,6 +260,8 @@ async def _run(params, check_mode):
             v for v in want_v if (want_v[v]["egress"], want_v[v]["untagged"]) != (cur_v.get(v, {}).get("egress", set()), cur_v.get(v, {}).get("untagged", set()))
         )
         pvid_changes = {i: want["pvid"][i] for i in ports if want["pvid"].get(i) != current["pvid"].get(i)}
+        alias_ports = {i for i in ports if ports[i]["description"] is not None}
+        alias_changes = {i: want["alias"][i] for i in alias_ports if want["alias"][i] != current["alias"].get(i, "")}
 
         result.update(
             created=to_create,
@@ -247,14 +269,15 @@ async def _run(params, check_mode):
             renamed=to_rename,
             edited=to_edit,
             pvids={names[i]: p for i, p in sorted(pvid_changes.items())},
+            descriptions={names[i]: d for i, d in sorted(alias_changes.items())},
             unmanaged_vlans=sorted(v for v in cur_v if v not in vlans and v in want_v),
         )
-        if not (to_create or to_delete or to_rename or to_edit or pvid_changes):
+        if not (to_create or to_delete or to_rename or to_edit or pvid_changes or alias_changes):
             return result
 
         pvid_ports = set(ports)
         result["changed"] = True
-        result["diff"] = dict(before=_render(current, names, pvid_ports), after=_render(want, names, pvid_ports))
+        result["diff"] = dict(before=_render(current, names, pvid_ports, alias_ports), after=_render(want, names, pvid_ports, alias_ports))
         if check_mode:
             return result
 
@@ -290,15 +313,17 @@ async def _run(params, check_mode):
             await set_members(vid, want_v[vid]["egress"], want_v[vid]["untagged"])
         for vid in to_delete:
             await s.set(("%s.%d" % (VLAN_ROWSTATUS, vid), integer(DESTROY)))
+        for idx, desc in sorted(alias_changes.items()):
+            await s.set(("%s.%d" % (IFALIAS, idx), octets(desc.encode("utf-8"))))
         want_cmp = {v: (d["name"], d["egress"], d["untagged"]) for v, d in want_v.items()}
         deadline = time.monotonic() + params["settle_wait"]
         while True:
             got, _ = await _read(s)
             got_cmp = {v: (d["name"], d["egress"], d["untagged"]) for v, d in got["vlans"].items()}
-            if got_cmp == want_cmp and all(got["pvid"].get(i) == want["pvid"].get(i) for i in ports):
+            if got_cmp == want_cmp and all(got["pvid"].get(i) == want["pvid"].get(i) for i in ports) and all(got["alias"].get(i, "") == want["alias"][i] for i in alias_ports):
                 break
             if time.monotonic() > deadline:
-                result["diff"] = dict(before=_render(want, names, pvid_ports), after=_render(got, names, pvid_ports))
+                result["diff"] = dict(before=_render(want, names, pvid_ports, alias_ports), after=_render(got, names, pvid_ports, alias_ports))
                 raise Fail("switch did not apply the VLAN table within %ss (diff: wanted -> read back)" % params["settle_wait"], **result)
             await asyncio.sleep(1)
 

@@ -419,7 +419,7 @@ with create_switch("netgear_plus", host="192.168.1.5", password="secret") as swi
 
 ## Ansible modules
 
-The `ansible/` directory contains stand-alone Ansible modules (no collection packaging) for Netgear Smart Managed Plus and Pro switches and QNAP QSW switches. They encode the same hardware findings as `networkmgmt.switchctrl`, but target playbooks: declarative, idempotent, with check mode and diff. See [ansible/README.md](https://github.com/vroomfondel/networkmgmt/blob/main/ansible/README.md).
+The `ansible/` directory is the Ansible collection `vroomfondel.networkmgmt`, installable from Git with `ansible-galaxy`, with modules for Netgear Smart Managed Plus and Pro switches, QNAP QSW switches and AVM FRITZ!Boxes. They encode the same hardware findings as `networkmgmt.switchctrl`, but target playbooks: declarative, idempotent, with check mode and diff. See [ansible/README.md](https://github.com/vroomfondel/networkmgmt/blob/main/ansible/README.md).
 
 ## Architecture
 

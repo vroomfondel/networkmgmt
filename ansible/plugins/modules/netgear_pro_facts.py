@@ -66,7 +66,7 @@ import asyncio
 import collections
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible.module_utils.netgear_snmp import (
+from ansible_collections.vroomfondel.networkmgmt.plugins.module_utils.netgear_snmp import (
     CONNECTION_ARGS,
     CONNECTION_CONSTRAINTS,
     HAS_PYSNMP,
@@ -83,7 +83,6 @@ TABLES = {
     "ent_sw": "1.3.6.1.2.1.47.1.1.1.1.10",
     "ent_model": "1.3.6.1.2.1.47.1.1.1.1.13",
     "ifname": "1.3.6.1.2.1.31.1.1.1.1",
-    "ifalias": "1.3.6.1.2.1.31.1.1.1.18",
     "ifhighspeed": "1.3.6.1.2.1.31.1.1.1.15",
     "ifadmin": "1.3.6.1.2.1.2.2.1.7",
     "ifoper": "1.3.6.1.2.1.2.2.1.8",
@@ -99,6 +98,7 @@ TABLES = {
     "stack_speed": "1.3.6.1.4.1.4526.11.13.7.2.1.7",
     "stack_errors": "1.3.6.1.4.1.4526.11.13.7.2.1.10",
 }
+IFALIAS = "1.3.6.1.2.1.31.1.1.1.18"
 STACK_MODE = {"1": "stack", "2": "ethernet"}
 
 
@@ -107,6 +107,7 @@ async def _walk_all(p):
     try:
         await session.open()
         raw = {key: await session.walk(base) for key, base in TABLES.items()}
+        raw["ifalias"] = {k: v.decode("utf-8", "replace") for k, v in (await session.walk(IFALIAS, binary=True)).items()}
         raw["vlans"], _ = await read_vlans(session)
         raw["routing"] = await read_routing(session)
         return raw

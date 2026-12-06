@@ -14,7 +14,7 @@ netgear_pro_vlans:
 
 netgear_pro_ports:
   "g1": {pvid: 1, untagged: [1]}
-  "g2": {pvid: 1, untagged: [1]}   # uplink to s3300-stack 2/g6
+  "g2": {pvid: 1, untagged: [1], description: "uplink s3300-stack 2/g6"}
   "g3": {pvid: 1, untagged: [1]}
   "g4": {pvid: 1, untagged: [1]}
   "g5": {pvid: 1, untagged: [1]}
