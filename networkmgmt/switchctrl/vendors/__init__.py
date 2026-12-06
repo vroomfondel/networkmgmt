@@ -1,10 +1,6 @@
 """Vendor implementations for switch management.
 
-Importing this package triggers vendor registration via @register_vendor.
+Vendors register themselves via ``@register_vendor`` when imported; ``networkmgmt.switchctrl.factory``
+imports them on first use of ``create_switch`` or ``list_vendors``. Importing one vendor does not load
+the others (and their dependencies such as paramiko).
 """
-
-import networkmgmt.switchctrl.vendors.cisco  # noqa: F401
-import networkmgmt.switchctrl.vendors.mikrotik  # noqa: F401
-import networkmgmt.switchctrl.vendors.netgear  # noqa: F401
-import networkmgmt.switchctrl.vendors.netgear_plus  # noqa: F401
-import networkmgmt.switchctrl.vendors.qnap  # noqa: F401

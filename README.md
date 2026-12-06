@@ -363,6 +363,35 @@ with create_switch("netgear_plus", host="192.168.1.5", password="secret") as swi
     print(plan.render(), plan.changed)
 ```
 
+### Declarative state (Netgear Smart Managed Pro)
+
+`networkmgmt.switchctrl.vendors.netgear.declarative` and `NetgearRoutingManager.reconcile` are the library counterparts of the Ansible modules `netgear_pro_facts`, `netgear_pro_vlan` and `netgear_pro_routing`: they read the whole state, write only what differs from a desired state, and read it back. `dry_run=True` computes the result without writing; `before`/`after` in the result are text renderings for a diff.
+
+```python
+from networkmgmt.snmp import SnmpCredentials, SnmpSession
+from networkmgmt.switchctrl.vendors.netgear.backend import NetgearBackend
+from networkmgmt.switchctrl.vendors.netgear.declarative import read_facts, reconcile_vlans
+from networkmgmt.switchctrl.vendors.netgear.routing import NetgearRoutingManager
+
+creds = SnmpCredentials.v3("snmpadmin", "auth-key", priv_key="priv-key")
+with SnmpSession("192.0.2.38", creds) as session:
+    backend = NetgearBackend(session)
+    facts = read_facts(backend)  # ports by ifName with alias, membership, LLDP; VLANs; routing; stack ports
+    result = reconcile_vlans(
+        backend,
+        vlans={1: "Default", 101: "servers"},
+        ports={"1/g7": {"pvid": 101, "untagged": [101], "patchpanel": "A12", "device": "server1"}},
+        dry_run=True,
+    )
+    print(result.changed, result.descriptions)
+    print(result.before, result.after)
+    NetgearRoutingManager(backend).reconcile(interfaces={101: {"address": "192.0.2.1/24"}}, dry_run=True)
+```
+
+A port spec owns the port completely: its memberships become exactly `untagged` + `tagged`. `description` (or `patchpanel` + `device`, joined with a space) sets the port description (`ifAlias`, at most 64 bytes); without it the description is left alone. QNAP has the same pattern in `QNAPRESTVLANManager.apply_port_membership` and `QNAPMonitoringManager.get_facts`.
+
+Importing `networkmgmt`, `networkmgmt.snmp` or one vendor package no longer loads the other vendors; `create_switch` and `list_vendors` load them on first use.
+
 ## Vendor-Specific Notes
 
 ### Cisco Catalyst 1200 (C1200-8T-D)

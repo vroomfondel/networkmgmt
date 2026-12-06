@@ -886,3 +886,165 @@ class TestWeb:
     def test_delete_unknown_route_is_noop(self, http):
         NetgearWeb("192.0.2.50", "pw", session=http).delete_static_route("10.77.0.0/16", "192.0.2.1")
         assert http.posts == []
+
+
+from networkmgmt.switchctrl.vendors.netgear.declarative import (  # noqa: E402
+    VlanReconcileError,
+    port_description,
+    read_facts,
+    reconcile_vlans,
+)
+
+
+class TestPortDescription:
+    def test_forms(self):
+        assert port_description({}) is None
+        assert port_description({"description": ""}) == ""
+        assert port_description({"patchpanel": "A12", "device": "server1"}) == "A12 server1"
+        assert port_description({"patchpanel": "A13"}) == "A13"
+        assert port_description({"device": "melli", "patchpanel": None}) == "melli"
+
+    def test_errors(self):
+        with pytest.raises(VLANError, match="mutually exclusive"):
+            port_description({"description": "x", "device": "y"})
+        with pytest.raises(VLANError, match="64 bytes"):
+            port_description({"description": "ü" * 33})
+
+
+class TestReconcileVlans:
+    WANT = {1: "Default", 10: "servers", 20: "lab"}
+
+    def test_dry_run_writes_nothing(self, fake):
+        res = reconcile_vlans(
+            backend_for(fake),
+            self.WANT,
+            {"1/g2": {"pvid": 20, "untagged": [20], "patchpanel": "A2", "device": "lab1"}},
+            dry_run=True,
+        )
+        assert res.changed and res.created == [20] and 20 in res.edited and 1 in res.edited
+        assert res.pvids == {"1/g2": 20} and res.descriptions == {"1/g2": "A2 lab1"}
+        assert "ALIAS 1/g2 'A2 lab1'" in res.after and "ALIAS 1/g2 ''" in res.before
+        assert fake.sets == []
+
+    def test_apply_and_idempotent(self, fake):
+        b = backend_for(fake)
+        ports = {"1/g2": {"pvid": 20, "untagged": [20], "tagged": [10], "description": "A2 lab1"}}
+        res = reconcile_vlans(b, self.WANT, ports)
+        assert res.changed
+        assert fake.vlans[20]["name"] == "lab"
+        assert 2 in fake.vlans[20]["untagged"] and 2 not in fake.vlans[1]["egress"]
+        assert 2 in fake.vlans[10]["egress"] and 2 not in fake.vlans[10]["untagged"]
+        assert fake.mib[f"{oids.PVID}.2"] == 20
+        assert fake.mib[f"{oids.IF_ALIAS}.2"] == "A2 lab1".encode()
+        assert fake.locked == set()
+        assert all(len(p) == 1 for p in fake.sets)
+        again = reconcile_vlans(b, self.WANT, ports)
+        assert not again.changed and again.before == ""
+
+    def test_description_only_and_clear(self, fake):
+        b = backend_for(fake)
+        reconcile_vlans(b, self.WANT | {20: "lab"}, {"1/g3": {"pvid": 1, "untagged": [1], "description": "x"}})
+        res = reconcile_vlans(b, self.WANT, {"1/g3": {"pvid": 1, "untagged": [1], "description": ""}})
+        assert res.descriptions == {"1/g3": ""} and fake.mib[f"{oids.IF_ALIAS}.3"] == b""
+
+    def test_undeclared_description_untouched(self, fake):
+        fake.mib[f"{oids.IF_ALIAS}.4"] = b"keep"
+        res = reconcile_vlans(backend_for(fake), {1: "Default", 10: "servers"}, {"1/g4": {"pvid": 1, "untagged": [1]}})
+        assert not res.changed and fake.mib[f"{oids.IF_ALIAS}.4"] == b"keep"
+
+    def test_purge_keeps_vlan_1(self, fake):
+        res = reconcile_vlans(backend_for(fake), {1: "Default"}, {}, purge_vlans=True)
+        assert res.deleted == [10] and 10 not in fake.vlans and 1 in fake.vlans
+
+    def test_unmanaged_reported(self, fake):
+        res = reconcile_vlans(backend_for(fake), {1: "Default"}, {}, dry_run=True)
+        assert res.unmanaged_vlans == [10] and not res.changed
+
+    @pytest.mark.parametrize(
+        "ports, match",
+        [
+            ({"1/g9": {}}, "does not exist"),
+            ({"1/stack1": {"pvid": 1}}, "not bridge ports"),
+            ({"1/g1": {"speed": 1}}, "unknown keys"),
+            ({"1/g1": {"untagged": [99]}}, "not in vlans"),
+            ({"1/g1": {"untagged": [10], "tagged": [10]}}, "both tagged and untagged"),
+            ({"1/g1": {"description": "a", "device": "b"}}, "mutually exclusive"),
+        ],
+    )
+    def test_invalid(self, fake, ports, match):
+        with pytest.raises(VLANError, match=match):
+            reconcile_vlans(backend_for(fake), {1: "Default", 10: "servers"}, ports)
+
+    def test_settle_timeout_carries_result(self, fake):
+        fake.delay = 10_000
+        with pytest.raises(VlanReconcileError) as err:
+            reconcile_vlans(backend_for(fake, timeout=3), self.WANT, {})
+        assert err.value.result.created == [20] and "lab" in err.value.result.before
+
+
+class TestReadFacts:
+    def test_facts(self, fake):
+        fake.mib[oids.SYS_NAME] = "sw1"
+        fake.mib[oids.SYS_DESCR] = "GS108Tv2"
+        fake.mib[f"{oids.IF_ALIAS}.1"] = "A1 server1".encode()
+        fake.mib[f"{oids.LLDP_REM_SYS_NAME}.0.2.1"] = "peer"
+        fake.mib[f"{oids.LLDP_REM_PORT_DESC}.0.2.1"] = "eth0"
+        fake.mib[oids.ROUTING_MODE] = 1
+        facts = read_facts(backend_for(fake))
+        assert facts["sysname"] == "sw1" and facts["vlans"] == {1: "", 10: "servers"}
+        p1 = facts["ports"]["1/g1"]
+        assert p1["alias"] == "A1 server1" and p1["untagged"] == [1, 10] and p1["link"] and p1["pvid"] == 1
+        assert facts["ports"]["1/g2"]["lldp"] == [{"sysname": "peer", "port": "eth0"}]
+        assert "cpu" not in facts["ports"]
+        assert facts["routing"] == {"enabled": True, "interfaces": {}, "routes": []}
+
+
+class TestReconcileRouting(TestRouting):
+    @pytest.fixture
+    def remote(self, routed):
+        routed._host = "203.0.113.9"
+        return routed
+
+    def test_dry_run(self, remote):
+        res = self.manager(remote).reconcile(interfaces={20: {"address": "10.20.0.1/24"}}, dry_run=True)
+        assert res.changed and res.interfaces_created == [20] and "vlan   20  10.20.0.1/24" in res.after
+        assert not any(o.startswith(oids.IP_VLAN_STATUS) for p in remote.sets for o, _ in p)
+
+    def test_create_interface_and_route(self, remote):
+        web = FakeWeb()
+        res = self.manager(remote, web).reconcile(
+            interfaces={20: {"address": "10.20.0.1/24", "mtu": 1400}},
+            static_routes=[{"dest": "10.30.0.0/16", "next_hop": "10.20.0.254", "description": "lab"}],
+        )
+        assert res.changed and res.interfaces_created == [20] and res.routes_added == ["10.30.0.0/16 via 10.20.0.254"]
+        assert remote.mib[f"{oids.IP_IF_MTU}.120"] == 1400
+        assert ("add", "10.30.0.0/16", "10.20.0.254") in web.events and web.events[-1] == "close"
+        again = self.manager(remote, web).reconcile(
+            interfaces={20: {"address": "10.20.0.1/24", "mtu": 1400}},
+            static_routes=[{"dest": "10.30.0.0/16", "next_hop": "10.20.0.254", "description": "lab"}],
+        )
+        assert not again.changed
+
+    def test_purge_static_routes(self, remote):
+        web = FakeWeb([StaticRoute("10.9.0.0/16", "192.0.2.1", 1, "")])
+        res = self.manager(remote, web).reconcile(purge_static_routes=True)
+        assert res.routes_deleted == ["10.9.0.0/16 via 192.0.2.1"] and web.routes == []
+
+    def test_refuses_management_interface(self, routed):
+        with pytest.raises(SwitchError, match="management address"):
+            self.manager(routed).reconcile(purge_interfaces=True)
+
+    def test_routes_need_web(self, remote):
+        with pytest.raises(SwitchError, match="web UI password"):
+            self.manager(remote).reconcile(static_routes=[{"dest": "10.1.0.0/16", "next_hop": "192.0.2.1"}])
+
+    def test_web_soft_timeout(self, remote):
+        remote.mib[oids.HTTP_SOFT_TIMEOUT] = 5
+        res = self.manager(remote).reconcile(web_soft_timeout=10)
+        assert res.changed and res.web_soft_timeout == 10 and "web soft timeout 5 min" in res.before
+
+    def test_management_dry_run(self, remote):
+        mgr = self.manager(remote)
+        assert mgr.set_management("198.51.100.6/24", "198.51.100.1", dry_run=True) is True
+        assert remote.mib[oids.MGMT_IP] == "198.51.100.5"
+        assert mgr.set_management("198.51.100.5/24", "198.51.100.1") is False

@@ -4,7 +4,7 @@ Provides programmatic management of network switches from multiple vendors
 (QNAP, MikroTik, Netgear) using a unified API.
 """
 
-__version__ = "0.0.4"
+__version__ = "0.0.5"
 
 import os
 import sys
@@ -33,20 +33,29 @@ def configure_logging(
     glogger.configure(extra={"classname": "None", "skiplog": False})
 
 
-# Import vendors to trigger registration
-import networkmgmt.switchctrl.vendors  # noqa: F401, E402
-from networkmgmt.switchctrl.base.client import BaseSwitchClient
-from networkmgmt.switchctrl.base.transport import BaseTransport
-from networkmgmt.switchctrl.exceptions import (
-    APIError,
-    AuthenticationError,
-    LACPError,
-    PortError,
-    SSHError,
-    SwitchError,
-    VLANError,
-)
-from networkmgmt.switchctrl.factory import create_switch, list_vendors
+_LAZY = {
+    "create_switch",
+    "list_vendors",
+    "BaseSwitchClient",
+    "BaseTransport",
+    "SwitchError",
+    "AuthenticationError",
+    "APIError",
+    "SSHError",
+    "VLANError",
+    "PortError",
+    "LACPError",
+}
+
+
+def __getattr__(name: str) -> Any:
+    """Load the switch-control API on first use, so ``import networkmgmt.snmp`` stays light."""
+    if name in _LAZY:
+        import networkmgmt.switchctrl as switchctrl
+
+        return getattr(switchctrl, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     "glogger",
