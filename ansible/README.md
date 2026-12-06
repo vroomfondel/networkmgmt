@@ -460,3 +460,12 @@ A FRITZ!Box in IP client mode (for example a 7510 behind another box) rejects ev
 ## Relation to `networkmgmt.switchctrl`
 
 The Python library `networkmgmt.switchctrl` in this project encodes the same hardware findings for scripts and services; these modules expose them to playbooks. The FRITZ!Box modules wrap `networkmgmt.fritzbox`. Use the library when you need the switches from Python, the modules when you want declarative, idempotent runs with check mode and diff.
+
+
+## License
+This project is licensed under the LGPL where applicable/possible — see [LICENSE.md](https://github.com/vroomfondel/networkmgmt/blob/main/LICENSE.md). Some files/parts may use other licenses: [MIT](https://github.com/vroomfondel/networkmgmt/blob/main/LICENSEMIT.md) | [GPL](https://github.com/vroomfondel/networkmgmt/blob/main/LICENSEGPL.md) | [LGPL](https://github.com/vroomfondel/networkmgmt/blob/main/LICENSELGPL.md). Always check per‑file headers/comments.
+
+
+## ⚠️ Note
+
+This is a development/experimental project. For production use, review security settings, customize configurations, and test thoroughly in your environment. Provided "as is" without warranty of any kind, express or implied, including but not limited to the warranties of merchantability, fitness for a particular purpose and noninfringement. In no event shall the authors or copyright holders be liable for any claim, damages or other liability, whether in an action of contract, tort or otherwise, arising from, out of or in connection with the software or the use or other dealings in the software. Use at your own risk.
