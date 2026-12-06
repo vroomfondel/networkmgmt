@@ -417,9 +417,80 @@ with create_switch("netgear_plus", host="192.168.1.5", password="secret") as swi
 - **Plus VLANs** — `untagged` also sets the PVID, and 802.1Q mode must be on.
 - **QNAP backend** — bursts of REST requests crash the switch backend (fork ENOMEM), so requests are serialised; avoid `lldp/neighbors/status`; there is no PVID.
 
-## Ansible modules
+## Ansible collection
 
-The `ansible/` directory is the Ansible collection `vroomfondel.networkmgmt`, installable from Git with `ansible-galaxy`, with modules for Netgear Smart Managed Plus and Pro switches, QNAP QSW switches and AVM FRITZ!Boxes. They encode the same hardware findings as `networkmgmt.switchctrl`, but target playbooks: declarative, idempotent, with check mode and diff. See [ansible/README.md](https://github.com/vroomfondel/networkmgmt/blob/main/ansible/README.md).
+The `ansible/` directory is the Ansible collection `vroomfondel.networkmgmt`, with modules for Netgear Smart Managed Plus and Pro switches, QNAP QSW switches and AVM FRITZ!Boxes. They encode the same hardware findings as `networkmgmt.switchctrl`, but target playbooks: declarative, idempotent, with check mode and diff. The collection is not on Ansible Galaxy and not part of the PyPI package; install it from this Git repository.
+
+| Module                                                                                                 | Device                                    |
+|--------------------------------------------------------------------------------------------------------|-------------------------------------------|
+| `netgear_plus_facts`, `netgear_plus_vlan`                                                              | Netgear Smart Managed Plus (GS305E, …)    |
+| `netgear_pro_facts`, `netgear_pro_vlan`, `netgear_pro_routing`, `netgear_pro_mgmt`, `netgear_pro_save` | Netgear Smart Managed Pro (S3300, GS108T) |
+| `qnap_qsw_facts`, `qnap_qsw_vlan`                                                                      | QNAP QSW-M408 series                      |
+| `fritzbox_facts`, `fritzbox_routes`, `fritzbox_static_leases`                                          | AVM FRITZ!Box                             |
+
+### 1. Python dependencies
+
+The modules run on the controller (`connection: local`) and import their libraries from the Python environment that runs `ansible-playbook`. `ansible-galaxy` does not install them:
+
+```bash
+pip install ansible requests 'pysnmp>=7' netgear-tool fritzconnection
+```
+
+Only the packages of the families you use are needed; [ansible/requirements.txt](https://github.com/vroomfondel/networkmgmt/blob/main/ansible/requirements.txt) lists which module needs what.
+
+### 2. Install the collection
+
+Directly:
+
+```bash
+ansible-galaxy collection install 'git+https://github.com/vroomfondel/networkmgmt.git#/ansible,main'
+```
+
+Or declared in the `requirements.yml` of your playbook repository, which is the usual way to keep it reproducible:
+
+```yaml
+collections:
+  - name: git+https://github.com/vroomfondel/networkmgmt.git#/ansible
+    type: git
+    version: main        # or a tag / commit hash to pin it
+```
+
+```bash
+ansible-galaxy collection install -r requirements.yml
+```
+
+The `#/ansible` suffix points `ansible-galaxy` at the collection directory inside the repository. Without `-p`, the collection lands in `~/.ansible/collections`; `-p ./collections` installs it next to your playbooks instead. Re-run with `--force` to pick up a newer `main`.
+
+### 3. Develop against a checkout (optional)
+
+To edit the modules and test them without reinstalling, link the checkout into a collections path. A `collections/` directory next to the playbooks is searched first:
+
+```bash
+mkdir -p collections/ansible_collections/vroomfondel
+ln -s /path/to/networkmgmt/ansible collections/ansible_collections/vroomfondel/networkmgmt
+```
+
+`ansible-doc` and ad-hoc `ansible` calls only see that directory if `ansible.cfg` lists it, for example `collections_path = ./collections:~/.ansible/collections`.
+
+### 4. Use it
+
+Call the modules by their fully qualified name and run them on the controller:
+
+```yaml
+- hosts: netgear_pro_switches
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - vroomfondel.networkmgmt.netgear_pro_facts:
+        host: "{{ ansible_host }}"
+        snmp_user: "{{ netgear_snmp_user }}"
+        auth_key: "{{ netgear_snmp_auth_key }}"
+        priv_key: "{{ netgear_snmp_priv_key }}"
+```
+
+Check the installation with `ansible-doc -l vroomfondel.networkmgmt`, which lists all twelve modules. Parameters, inventory schema, tags and hardware quirks are documented in [ansible/README.md](https://github.com/vroomfondel/networkmgmt/blob/main/ansible/README.md); example inventory and playbooks are in [ansible/examples/](https://github.com/vroomfondel/networkmgmt/tree/main/ansible/examples).
 
 ## Architecture
 
