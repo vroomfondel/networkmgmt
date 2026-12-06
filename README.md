@@ -392,6 +392,30 @@ A port spec owns the port completely: its memberships become exactly `untagged` 
 
 Importing `networkmgmt`, `networkmgmt.snmp` or one vendor package no longer loads the other vendors; `create_switch` and `list_vendors` load them on first use.
 
+Netgear Smart Managed Plus has the same in `NetgearPlusVLANManager.reconcile` and `networkmgmt.switchctrl.vendors.netgear_plus.facts.read_facts`.
+
+### AVM FRITZ!Box
+
+`networkmgmt.fritzbox` reads and manages FRITZ!Boxes, the library side of the Ansible modules `fritzbox_facts`, `fritzbox_routes` and `fritzbox_static_leases`. TR-064 needs the extra `fritzbox` (`pip install 'networkmgmt[fritzbox]'`), the web UI only `requests`.
+
+```python
+from networkmgmt.fritzbox.facts import connect, read_facts
+from networkmgmt.fritzbox.leases import reconcile_leases
+from networkmgmt.fritzbox.routes import reconcile_routes
+from networkmgmt.fritzbox.web import FritzWeb
+
+facts = read_facts("192.168.178.1", "admin", "secret", ["device", "routes", "static_leases"])
+reconcile_routes(connect("192.168.178.1", "admin", "secret", 15), [{"dest": "192.168.50.0/24", "gateway": "192.168.178.2"}], dry_run=True)
+web = FritzWeb("192.168.178.1", "admin", "secret", 15)
+web.login()
+try:
+    print(reconcile_leases(web, [{"mac": "02:00:00:00:00:10", "ip": "192.168.178.20", "name": "printer"}], dry_run=True))
+finally:
+    web.logout()
+```
+
+Facts never contain secrets (passwords, WLAN keys, SIP credentials). A FRITZ!Box in IP client mode, such as a 7510 behind another box, rejects every device rename; manage those devices on the box that runs DHCP.
+
 ## Vendor-Specific Notes
 
 ### Cisco Catalyst 1200 (C1200-8T-D)

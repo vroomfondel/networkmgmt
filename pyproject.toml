@@ -48,8 +48,9 @@ dependencies = [
 [project.optional-dependencies]
 snmp = ['pysnmp>=7.1.30']
 netgear-plus = ['netgear-tool>=0.2.0']
+fritzbox = ['fritzconnection>=1.15.1']
 discovery = ['scapy>=2.8.0']
-all = ['pysnmp>=7.1.30', 'netgear-tool>=0.2.0', 'scapy>=2.8.0']
+all = ['pysnmp>=7.1.30', 'netgear-tool>=0.2.0', 'scapy>=2.8.0', 'fritzconnection>=1.15.1']
 
 [project.scripts]
 networkmgmt = "networkmgmt.__main__:main"
