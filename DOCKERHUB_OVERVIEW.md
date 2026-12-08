@@ -9,7 +9,7 @@
 
 # networkmgmt — Network Management Toolkit
 
-CLI tool and Python library for multi-vendor switch management and network topology discovery.
+CLI tool and Python library for multi-vendor switch management, AVM FRITZ!Box management and network topology discovery.
 
 Quick links:
 - [Docker Hub](https://hub.docker.com/r/xomoxcc/networkmgmt/tags) — multi-arch image (amd64/arm64)
@@ -24,6 +24,7 @@ Quick links:
 | **networkmgmt.snmp**           | Shared SNMPv2c/v3 core (optional `pysnmp`) used by the Netgear Pro vendor |
 | **networkmgmt.discovery**      | Network topology discovery (ARP, DNS, SNMP, LLDP, nmap, traceroute)       |
 | **networkmgmt.snmp_vlan_dump** | SNMP VLAN-port dump for Netgear switches                                  |
+| **networkmgmt.fritzbox**       | AVM FRITZ!Box: facts, static IPv4 routes, static DHCP leases and names    |
 
 ## Supported Switch Vendors
 
@@ -56,6 +57,7 @@ Optional extras:
 ```bash
 pip install networkmgmt[snmp]          # pysnmp: netgear (Smart Managed Pro) vendor
 pip install networkmgmt[netgear-plus]  # netgear-tool: netgear_plus (Smart Managed Plus) vendor
+pip install networkmgmt[fritzbox]      # fritzconnection: TR-064 in networkmgmt.fritzbox
 pip install networkmgmt[discovery]     # scapy: ARP scan in networkmgmt-discover
 pip install networkmgmt[all]           # everything above
 ```
@@ -261,6 +263,18 @@ networkmgmt-switchctrl --vendor cisco --host 192.168.1.254 \
 
 See the [README on GitHub](https://github.com/vroomfondel/networkmgmt#python-library-usage-switch-management).
 
+## AVM FRITZ!Box
+
+`networkmgmt.fritzbox` reads and manages FRITZ!Boxes (tested: 7590, 6591 Cable, 7530 AX, 7510):
+
+- **Facts** — device, WAN, LAN, port forwardings, static routes, WLAN, hosts, static DHCP leases, DynDNS and telephony; secrets (passwords, WLAN keys, SIP credentials) are never returned
+- **Static IPv4 routes** — declarative `reconcile_routes()` over TR-064
+- **Static DHCP leases and device names** — declarative `reconcile_leases()` over the web UI
+- **Dependencies** — TR-064 needs `fritzconnection` (`networkmgmt[fritzbox]`), the web UI only `requests`
+- **IP client mode** — a box behind another box (e.g. a 7510) rejects every device rename; manage those devices on the box that runs DHCP
+
+Examples: see the [README on GitHub](https://github.com/vroomfondel/networkmgmt#avm-fritzbox).
+
 ## Vendor-Specific Notes
 
 ### Cisco Catalyst 1200 (C1200-8T-D)
@@ -315,9 +329,9 @@ See the [README on GitHub](https://github.com/vroomfondel/networkmgmt#python-lib
 - **Plus VLANs** — `untagged` also sets the PVID, and 802.1Q mode must be on.
 - **QNAP backend** — bursts of REST requests crash the switch backend (fork ENOMEM), so requests are serialised; avoid `lldp/neighbors/status`; there is no PVID.
 
-## Ansible modules
+## Ansible collection
 
-The `ansible/` directory contains stand-alone Ansible modules (no collection packaging) for Netgear Smart Managed Plus and Pro switches and QNAP QSW switches. They encode the same hardware findings as `networkmgmt.switchctrl`, but target playbooks: declarative, idempotent, with check mode and diff. See [ansible/README.md](https://github.com/vroomfondel/networkmgmt/blob/main/ansible/README.md).
+The `ansible/` directory is the Ansible collection `vroomfondel.networkmgmt`, with modules for Netgear Smart Managed Plus and Pro switches, QNAP QSW switches and AVM FRITZ!Boxes. They encode the same hardware findings as `networkmgmt.switchctrl`, but target playbooks: declarative, idempotent, with check mode and diff. See [ansible/README.md](https://github.com/vroomfondel/networkmgmt/blob/main/ansible/README.md).
 
 ## Architecture
 

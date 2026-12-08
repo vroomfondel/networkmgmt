@@ -12,6 +12,7 @@ import urllib3
 
 MAC_RE = re.compile(r"^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$")
 DEVICE_QUERY = "network=landevice:settings/landevice/list(name,friendly_name,ip,mac,UID,static_dhcp)"
+STATE_QUERY = "network=landevice:settings/landevice/list(UID,name,mac,active,deleteable)"
 API = "/api/v0/generic/landevice/landevice"
 CLEANUP_API = "/api/v0/generic/landevice"
 
@@ -24,6 +25,15 @@ class Device(TypedDict):
     friendly: str
     ip: str
     static: bool
+
+
+class DeviceState(TypedDict):
+    """Activity and deletability of a device, also readable on repeaters."""
+
+    uid: str
+    name: str
+    active: bool
+    deleteable: bool
 
 
 class FritzError(Exception):
@@ -45,6 +55,7 @@ class FritzWeb:
         self.base = "https://%s" % host
         self.user, self.password, self.timeout = user, password, timeout
         self.sid: str | None = None
+        self._rest: bool | None = None
         self.http = requests.Session()
         self.http.verify = False
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -217,3 +228,111 @@ class FritzWeb:
             uid: Device UID (``landeviceNNN``).
         """
         self._request("DELETE", "/" + uid, None)
+
+    def device_states(self) -> dict[str, DeviceState]:
+        """Read activity and deletability of all devices that have a MAC (works on repeaters, too).
+
+        Returns:
+            MAC (lower case) -> state.
+
+        Raises:
+            FritzError: The answer is not the expected JSON.
+        """
+        try:
+            rows = self.query(STATE_QUERY)["network"]
+        except (KeyError, TypeError) as e:
+            raise FritzError("unexpected query.lua answer: %s" % e) from e
+        states: dict[str, DeviceState] = {}
+        for d in rows:
+            mac = (d.get("mac") or "").lower()
+            if MAC_RE.match(mac):
+                states[mac] = DeviceState(
+                    uid=d["UID"],
+                    name=d.get("name") or "",
+                    active=str(d.get("active")) == "1",
+                    deleteable=str(d.get("deleteable") or "0") != "0",
+                )
+        return states
+
+    def rest_available(self) -> bool:
+        """Probe the landevice REST API once per session.
+
+        FRITZ!OS 7.x has no ``/api/``; the Repeater 3000 on 8.25 answers every ``/api/`` path with
+        503 ``ERR_CONNECT_FAIL``.
+
+        Returns:
+            True if a GET on the landevice collection answers 200.
+        """
+        if self._rest is None:
+            try:
+                r = self.http.get(
+                    self.base + API, headers={"AUTHORIZATION": "AVM-SID %s" % self.sid}, timeout=self.timeout
+                )
+                self._rest = r.status_code == 200
+            except requests.RequestException:
+                self._rest = False
+        return self._rest
+
+    def delete_netdev(self, uid: str, name: str) -> None:
+        """Delete a device through the data.lua ``netDev`` page, for boxes and repeaters without REST.
+
+        Args:
+            uid: Device UID (``landeviceNNN``).
+            name: Device name as the box shows it.
+
+        Raises:
+            FritzError: The box did not confirm the deletion.
+        """
+        data = {
+            "xhr": "1",
+            "sid": self.sid,
+            "lang": "de",
+            "page": "netDev",
+            "delete": uid,
+            "deleteable": "true",
+            "devname": name,
+            "devtype": "unknown",
+        }
+        self.http.post(self.base + "/data.lua", data=data, timeout=self.timeout).raise_for_status()
+        r = self.http.post(self.base + "/data.lua", data={**data, "confirmed": ""}, timeout=self.timeout)
+        r.raise_for_status()
+        try:
+            ok = r.json().get("data", {}).get("delete") == "ok"
+        except ValueError:
+            ok = False
+        if not ok:
+            raise FritzError("data.lua netDev delete %s not confirmed" % uid)
+
+    def remove(self, uid: str, name: str) -> None:
+        """Delete a device over REST if the box offers it, otherwise over data.lua.
+
+        Args:
+            uid: Device UID (``landeviceNNN``).
+            name: Device name as the box shows it.
+        """
+        if self.rest_available():
+            self.delete(uid)
+        else:
+            self.delete_netdev(uid, name)
+
+    def prune(self, keep: set[str], dry_run: bool = False) -> list[str]:
+        """Delete every inactive, deletable device whose MAC is not in ``keep``.
+
+        Meant for repeaters, which keep devices their mesh master has long forgotten: pass the master's
+        MACs as ``keep``. Devices the master still knows come back from its mesh data after deletion.
+
+        Args:
+            keep: MACs (lower case) to leave alone.
+            dry_run: Only report what would be deleted.
+
+        Returns:
+            MACs deleted (or due for deletion with ``dry_run``), sorted.
+
+        Raises:
+            FritzError: A deletion failed; earlier deletions stay done.
+        """
+        todo = {m: s for m, s in self.device_states().items() if m not in keep and not s["active"] and s["deleteable"]}
+        if not dry_run:
+            for s in todo.values():
+                self.remove(s["uid"], s["name"])
+        return sorted(todo)

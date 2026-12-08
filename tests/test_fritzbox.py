@@ -7,7 +7,7 @@ import pytest
 from networkmgmt.fritzbox import facts as fb_facts
 from networkmgmt.fritzbox.leases import LeaseReconcileError, parse_leases, reconcile_leases
 from networkmgmt.fritzbox.routes import SERVICE, RouteReconcileError, read_routes, reconcile_routes
-from networkmgmt.fritzbox.web import Device
+from networkmgmt.fritzbox.web import Device, DeviceState, FritzError, FritzWeb
 
 
 class FakeFC:
@@ -219,3 +219,63 @@ class TestFacts:
         monkeypatch.setattr(fb_facts, "gather_device", lambda fc, u: {"model": "FRITZ!Box 7590"})
         got = fb_facts.read_facts("192.168.178.1", "u", "p", ["device", "wan"])
         assert got["device"] == {"model": "FRITZ!Box 7590"} and "no WAN service" in got["unavailable"]["wan"]
+
+
+class FakeResponse:
+    def __init__(self, status=200, body=None):
+        self.status_code, self._body = status, body
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        if self._body is None:
+            raise ValueError("no json")
+        return self._body
+
+
+class FakeHttp:
+    def __init__(self, get_status=200, confirm=True):
+        self.get_status, self.confirm, self.posts, self.gets = get_status, confirm, [], 0
+
+    def get(self, url, **kw):
+        self.gets += 1
+        return FakeResponse(self.get_status, {})
+
+    def post(self, url, data=None, **kw):
+        self.posts.append(dict(data))
+        return FakeResponse(200, {"data": {"delete": "ok"}} if self.confirm and "confirmed" in data else {"data": {}})
+
+
+class TestRepeaterDelete:
+    def make(self, monkeypatch, http, states):
+        w = FritzWeb("192.0.2.1", "", "pw", 5)
+        w.sid, w.http = "s", http
+        monkeypatch.setattr(w, "device_states", lambda: states)
+        deleted = []
+        monkeypatch.setattr(w, "delete", lambda uid: deleted.append(uid))
+        return w, deleted
+
+    def test_prune_uses_netdev_without_rest(self, monkeypatch):
+        states = {
+            A: DeviceState(uid="landevice1", name="PC-A", active=False, deleteable=True),
+            B: DeviceState(uid="landevice2", name="PC-B", active=True, deleteable=True),
+            C: DeviceState(uid="landevice3", name="kept", active=False, deleteable=True),
+            D: DeviceState(uid="landevice4", name="self", active=False, deleteable=False),
+        }
+        http = FakeHttp(get_status=503)
+        w, deleted = self.make(monkeypatch, http, states)
+        assert w.prune({C}, dry_run=True) == [A] and http.posts == []
+        assert w.prune({C}) == [A]
+        assert deleted == [] and [p["delete"] for p in http.posts] == ["landevice1", "landevice1"]
+        assert "confirmed" in http.posts[1] and http.gets == 1
+
+    def test_remove_prefers_rest(self, monkeypatch):
+        w, deleted = self.make(monkeypatch, FakeHttp(get_status=200), {})
+        w.remove("landevice7", "x")
+        assert deleted == ["landevice7"]
+
+    def test_netdev_unconfirmed_raises(self, monkeypatch):
+        w, _ = self.make(monkeypatch, FakeHttp(get_status=503, confirm=False), {})
+        with pytest.raises(FritzError):
+            w.remove("landevice7", "x")

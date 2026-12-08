@@ -4,7 +4,7 @@ Provides programmatic management of network switches from multiple vendors
 (QNAP, MikroTik, Netgear) using a unified API.
 """
 
-__version__ = "0.0.6"
+__version__ = "0.0.7"
 
 import os
 import sys

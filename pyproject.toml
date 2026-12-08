@@ -19,7 +19,7 @@ readme = "README.md"
 requires-python = ">=3.14"
 license-files = ["LICENSE.md"]
 
-keywords = ["network", "management", "snmp", "lldp", "vlan", "switch", "cisco", "mikrotik", "qnap", "netgear", "ansible", "topology", "discovery"]
+keywords = ["network", "management", "snmp", "lldp", "vlan", "switch", "cisco", "mikrotik", "qnap", "netgear", "fritzbox", "ansible", "topology", "discovery"]
 
 # https://pypi.org/classifiers/
 classifiers = [

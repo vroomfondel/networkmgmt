@@ -11,7 +11,7 @@
 
 # networkmgmt — Network Management Toolkit
 
-CLI tool and Python library for multi-vendor switch management and network topology discovery.
+CLI tool and Python library for multi-vendor switch management, AVM FRITZ!Box management and network topology discovery.
 
 Quick links:
 - [Docker Hub](https://hub.docker.com/r/xomoxcc/networkmgmt/tags) — multi-arch image (amd64/arm64)
@@ -26,6 +26,7 @@ Quick links:
 | **networkmgmt.snmp**           | Shared SNMPv2c/v3 core (optional `pysnmp`) used by the Netgear Pro vendor |
 | **networkmgmt.discovery**      | Network topology discovery (ARP, DNS, SNMP, LLDP, nmap, traceroute)       |
 | **networkmgmt.snmp_vlan_dump** | SNMP VLAN-port dump for Netgear switches                                  |
+| **networkmgmt.fritzbox**       | AVM FRITZ!Box: facts, static IPv4 routes, static DHCP leases and names    |
 
 ## Supported Switch Vendors
 
@@ -58,6 +59,7 @@ Optional extras:
 ```bash
 pip install networkmgmt[snmp]          # pysnmp: netgear (Smart Managed Pro) vendor
 pip install networkmgmt[netgear-plus]  # netgear-tool: netgear_plus (Smart Managed Plus) vendor
+pip install networkmgmt[fritzbox]      # fritzconnection: TR-064 in networkmgmt.fritzbox
 pip install networkmgmt[discovery]     # scapy: ARP scan in networkmgmt-discover
 pip install networkmgmt[all]           # everything above
 ```
@@ -416,6 +418,8 @@ finally:
 
 Facts never contain secrets (passwords, WLAN keys, SIP credentials). A FRITZ!Box in IP client mode, such as a 7510 behind another box, rejects every device rename; manage those devices on the box that runs DHCP.
 
+Mesh repeaters keep devices their master has long forgotten. `FritzWeb.prune(keep)` deletes every inactive, deletable device whose MAC is not in `keep` (pass the master's MACs, from `device_states()` on the master). It uses the landevice REST API where it answers, otherwise the `data.lua` `netDev` page: the Repeater 1750E on FRITZ!OS 7.32 has no `/api/`, and the Repeater 3000 on 8.25 answers every `/api/` path with 503 `ERR_CONNECT_FAIL`. Devices the master still knows come back from its mesh data.
+
 ## Vendor-Specific Notes
 
 ### Cisco Catalyst 1200 (C1200-8T-D)
@@ -552,6 +556,11 @@ networkmgmt/
 ├── __init__.py              # Public API: create_switch(), list_vendors()
 ├── __main__.py              # Orchestrator CLI — dispatches to sub-CLIs
 ├── snmp/                    # Shared SNMP core (optional pysnmp): credentials, session, polling, portlists
+├── fritzbox/                # AVM FRITZ!Box (TR-064 via optional fritzconnection, web UI via requests)
+│   ├── facts.py             #   connect(), read_facts() — secrets are never returned
+│   ├── routes.py            #   reconcile_routes() — static IPv4 routes over TR-064
+│   ├── leases.py            #   reconcile_leases() — static DHCP leases and device names
+│   └── web.py               #   FritzWeb (web UI session)
 ├── switchctrl/              # Multi-vendor switch management
 │   ├── __init__.py          #   Re-exports: create_switch, list_vendors, SwitchError
 │   ├── cli.py               #   Switch management CLI (networkmgmt-switchctrl)
