@@ -46,7 +46,7 @@ RUN pip3 install --no-cache-dir --upgrade -r ./requirements.txt
 COPY --chown=${UID}:${GID} README.md pyproject.toml ./
 
 COPY --chown=${UID}:${GID} networkmgmt ./networkmgmt
-RUN pip install --no-cache-dir .
+RUN pip install --no-cache-dir ".[all]"
 
 # set environment variables
 ENV PYTHONDONTWRITEBYTECODE=1
